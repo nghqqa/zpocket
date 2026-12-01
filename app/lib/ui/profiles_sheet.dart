@@ -6,7 +6,7 @@ import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../state/app_state_scope.dart';
 import '../transport/z_transport.dart';
-import 'app_widgets.dart';
+import 'computer_actions.dart';
 import 'pairing_page.dart';
 
 /// 电脑档案管理面板（裁决：档案切换为一级入口）。
@@ -96,84 +96,12 @@ class _ProfilesSheetState extends State<_ProfilesSheet> {
     }
   }
 
-  Future<void> _rename(AppState app, DeviceProfile profile) async {
-    final controller = TextEditingController(text: profile.label);
-    final name = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('重命名电脑'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          style: const TextStyle(fontSize: AppType.mobileInputSafe),
-          decoration: InputDecoration(
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(AppRadius.sm),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, controller.text.trim()),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
-    );
-    // 对话框关闭后释放（批次1 顺手：原泄漏——每 rename 一次漏一个）。
-    // showDialog 的 future 在 pop 瞬间完成，退场动画
-    //（~200ms）里 dialog 树仍存活——延后到动画结束后再 dispose，防
-    // 动画期编辑事件触碰已 dispose 的 controller。
-    Future.delayed(const Duration(milliseconds: 400), controller.dispose);
-    if (name != null && name.isNotEmpty) {
-      try {
-        await app.renameComputer(profile, name);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('已重命名'),
-              duration: const Duration(seconds: 2),
-            ),
-          );
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('重命名失败：$e')));
-        }
-      }
-    }
-  }
+  // 改名/移除对话框与账号连线图共用（computer_actions.dart）。
+  Future<void> _rename(AppState app, DeviceProfile profile) =>
+      renameComputerWithDialog(context, app, profile);
 
-  Future<void> _remove(AppState app, DeviceProfile profile) async {
-    final ok = await showConfirmDialog(
-      context,
-      title: '删除「${profile.label}」？',
-      message: '仅移除本机保存的连接档案，不影响电脑端。需要时可重新扫码添加。',
-    );
-    if (ok) {
-      try {
-        await app.removeComputer(profile);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('已删除'),
-              duration: const Duration(seconds: 2),
-            ),
-          );
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('删除失败：$e')));
-        }
-      }
-    }
-  }
+  Future<void> _remove(AppState app, DeviceProfile profile) =>
+      removeComputerWithConfirm(context, app, profile);
 
   @override
   Widget build(BuildContext context) {
@@ -385,6 +313,7 @@ class _ProfileTile extends StatelessWidget {
                   ),
                 ),
           trailing: PopupMenuButton<String>(
+            key: ValueKey('profiles-menu-${profile.deviceSid}'),
             // 激活等待期禁用重命名/删除——删除正在
             // 激活的档案会与 _createStack/start 竞态（registry 层有兜底
             // 但不该放行）。

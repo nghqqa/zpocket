@@ -3,12 +3,15 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart' hide Text;
 
+import '../core/l10n.dart';
 import '../core/localized_text.dart';
 import '../core/remote_banner_image.dart';
 import '../core/theme.dart';
 import '../state/app_state_scope.dart';
 import '../state/marketing_controller.dart';
-import '../transport/marketing_client.dart' show MarketingDelivery;
+import '../transport/marketing_client.dart'
+    show MarketingCaptchaConfig, MarketingCaptchaProof, MarketingDelivery;
+import 'marketing_captcha_page.dart';
 
 /// 首页领取卡（marketing-claim-1，；对抗审查修复批加固）。
 ///
@@ -30,6 +33,14 @@ class MarketingClaimCard extends StatefulWidget {
   /// 图片态（临时渲染采集用；生产恒 null）。
   @visibleForTesting
   final Uint8List? debugImageBytes;
+
+  /// widget 旅程缝：代替真实 WebView 返回一次性 proof；生产恒 null。
+  @visibleForTesting
+  static Future<MarketingCaptchaProof?> Function(
+    BuildContext context,
+    MarketingCaptchaConfig config,
+  )?
+  debugCaptchaLauncher;
 
   @override
   State<MarketingClaimCard> createState() => _MarketingClaimCardState();
@@ -324,6 +335,8 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
                   )
                 else
                   _textHeader(context, delivery),
+                // 归属账号行紧贴头部（图片头与文字头同一位置）。
+                _accountRow(context, marketing),
                 if (marketing.errorKind != null) _errorRow(context, marketing),
                 _actionRow(context, marketing, card),
               ],
@@ -424,6 +437,56 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
     );
   }
 
+  /// 归属账号行：卡片跟的是「当前账号」（手机直连官方服务领取），与顶栏
+  /// 所显示的「电脑所绑账号」可能不同——卡面写明这份福利归哪个账号，
+  /// 避免看着顶栏账号点领取。显示名解析不出（未注入／账号已不在）时
+  /// 不占位。账号名是用户内容，不翻译。
+  Widget _accountRow(BuildContext context, MarketingController marketing) {
+    final label = marketing.cardAccountLabel;
+    if (label == null) return const SizedBox.shrink();
+    final muted = TextStyle(
+      fontSize: AppType.uiXs,
+      color: context.colors.foregroundSubtle,
+    );
+    return Padding(
+      key: const ValueKey('marketing-claim-account'),
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+      child: Row(
+        children: [
+          // 图标槽与卡头同宽（20dp＋间距 10）：这一行的文字与标题文字左缘对齐。
+          SizedBox(
+            width: 20,
+            child: Icon(
+              Icons.person_outline,
+              size: 16,
+              color: context.colors.foregroundSubtle,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(text: tr('归属账号：'), style: muted),
+                  TextSpan(
+                    text: label,
+                    style: muted.copyWith(
+                      color: context.colors.foreground,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+              translate: false,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _errorRow(BuildContext context, MarketingController marketing) {
     final String fallback;
     final String? server;
@@ -437,6 +500,9 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
       case MarketingClaimError.uncertain:
         server = null;
         fallback = tr('领取结果未知，请稍后重试。');
+      case MarketingClaimError.verification:
+        server = null;
+        fallback = tr('安全验证未完成，请重新验证后再领取。');
       case null:
         return const SizedBox.shrink();
     }
@@ -488,6 +554,7 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
           context,
           marketing,
           serverLabel,
+          card,
           expanded: twoLine,
         );
         final trailing = Row(
@@ -579,7 +646,8 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
   Widget _claimButton(
     BuildContext context,
     MarketingController marketing,
-    String serverLabel, {
+    String serverLabel,
+    MarketingCard card, {
     required bool expanded,
   }) {
     final button = FilledButton(
@@ -587,7 +655,9 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
         backgroundColor: context.colors.brandAccent,
         foregroundColor: context.colors.onBrandAccent,
       ),
-      onPressed: marketing.claiming ? null : () => _claim(context, marketing),
+      onPressed: marketing.claiming
+          ? null
+          : () => unawaited(_claim(context, marketing, card)),
       child: marketing.claiming
           ? FittedBox(
               // 审查①：两行档 busy 独占整行不再压缩；单行档此兜底
@@ -625,11 +695,54 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
   Future<void> _claim(
     BuildContext context,
     MarketingController marketing,
+    MarketingCard card,
   ) async {
-    // marketing-reminder-1：纯提醒语义——投递可见+明确引导电脑端领取。
-    // 不在本端发起领取、不跳奖励中心；点按钮=弹电脑端领取提醒。
+    // 与官方桌面同序（marketing-native-claim-1）：先在本机完成
+    // 官方验证码取得一次性 proof，再由控制器复核账号后提交一次领取。
+    await marketing.claim(
+      expected: card,
+      captchaLauncher: (config) async {
+        if (!context.mounted) return null;
+        final debugLauncher = MarketingClaimCard.debugCaptchaLauncher;
+        if (debugLauncher != null) return debugLauncher(context, config);
+        return _pushCaptcha(context, config);
+      },
+    );
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(tr('请在电脑端打开 ZCode，点击左下角卡片领取'))));
+    final claimed = marketing.lastClaimedNames;
+    if (claimed != null) {
+      marketing.lastClaimedNames = null;
+      final sep = L10n.resolvedLocale == 'en-US' ? ', ' : '、';
+      final names = claimed.join(sep);
+      final msg = names.isEmpty ? tr('已领取，可在模型选择中切换使用') : tr('已领取：$names');
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      return;
+    }
+    final terminal = marketing.lastTerminalMessage;
+    if (terminal != null) {
+      marketing.lastTerminalMessage = null;
+      // 终态文案=服务端已本地化数据（可能为空→本地兜底）。
+      final text = terminal.trim();
+      final serverOrigin = text.isNotEmpty;
+      final msg = serverOrigin ? text : tr('活动已结束或套餐暂不可领取。');
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(msg, translate: !serverOrigin)));
+    }
+  }
+
+  /// 打开官方验证码页；路由返回一次性 proof，用户返回/取消返回 null。
+  Future<MarketingCaptchaProof?> _pushCaptcha(
+    BuildContext context,
+    MarketingCaptchaConfig config,
+  ) {
+    if (!context.mounted) return Future.value();
+    return Navigator.of(context).push<MarketingCaptchaProof>(
+      MaterialPageRoute(
+        builder: (_) => MarketingCaptchaPage(
+          config: config,
+          language: Localizations.localeOf(context).toLanguageTag(),
+        ),
+      ),
+    );
   }
 }

@@ -121,6 +121,26 @@ class AccountV2Profile extends DeviceProfile {
     invalid: invalid ?? this.invalid,
     lastWorkspaceKey: lastWorkspaceKey ?? this.lastWorkspaceKey,
   );
+
+  /// 改指到同一台机器的新目标（桌面重新注册后 SID 会变；换账号时账号
+  /// 一并变）。标签、备注与首次添加时间随档案保留——用户眼里它始终是
+  /// 「同一台电脑」；失效标记清除（新目标是刚从设备清单里选出的）。
+  AccountV2Profile retarget({
+    required String deviceSid,
+    String? deviceMid,
+    String? deviceName,
+    String? accountId,
+  }) => AccountV2Profile(
+    deviceSid: deviceSid,
+    deviceMid: deviceMid ?? this.deviceMid,
+    deviceName: deviceName ?? this.deviceName,
+    appVersion: appVersion,
+    accountId: accountId ?? this.accountId,
+    label: label,
+    addedAt: addedAt,
+    invalid: false,
+    lastWorkspaceKey: lastWorkspaceKey,
+  );
 }
 
 /// 局域网档案（zcode --web 备用通道，阶段 1 实装）。

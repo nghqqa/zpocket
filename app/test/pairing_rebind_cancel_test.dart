@@ -242,4 +242,18 @@ void main() {
     expect(app.addComputerCalls, 1, reason: '用户显式确认后放行');
     expect(app.lastComputerUrl, _v1EvilUrl);
   });
+
+  testWidgets('已登录账号进入配对页：次按钮显示从该账号在线设备选择，而非账号登录', (tester) async {
+    final app = _FakeApp();
+    await _pumpLauncher(tester, app, const PairingPage(accountId: 'acc-b'));
+    expect(find.text('从该账号在线设备选择'), findsOneWidget);
+    expect(find.text('账号登录（新版桌面 3.16+）'), findsNothing);
+  });
+
+  testWidgets('未指定账号进入配对页：保留账号登录文案', (tester) async {
+    final app = _FakeApp();
+    await _pumpLauncher(tester, app, const PairingPage());
+    expect(find.text('账号登录（新版桌面 3.16+）'), findsOneWidget);
+    expect(find.text('从该账号在线设备选择'), findsNothing);
+  });
 }

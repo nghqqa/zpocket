@@ -145,7 +145,7 @@ void main() {
 
     // 双栏结构：根 Row + 空态引导。
     expect(find.byKey(const ValueKey('dual-pane-root')), findsOneWidget);
-    expect(find.text('从左侧选择任务，或点「新建」开始'), findsOneWidget);
+    expect(find.text('从左侧选择任务，或点「新建任务」开始'), findsOneWidget);
     // 左栏宽=比例化公式（840→285.6dp），右栏占其余。
     final left = tester.getSize(
       find.descendant(
@@ -200,7 +200,7 @@ void main() {
     }
     expect(find.byType(ConversationPage), findsOneWidget,
         reason: '切换落地前右栏选中不得被误清（对抗审查高①）');
-    expect(find.text('从左侧选择任务，或点「新建」开始'), findsNothing);
+    expect(find.text('从左侧选择任务，或点「新建任务」开始'), findsNothing);
 
     // 切换落地后仍在右栏（等待目标转正不丢选中）。
     for (var i = 0; i < 8; i++) {
@@ -399,7 +399,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(find.byType(ConversationPage), findsNothing, reason: '右栏收回');
-    expect(find.text('从左侧选择任务，或点「新建」开始'), findsOneWidget,
+    expect(find.text('从左侧选择任务，或点「新建任务」开始'), findsOneWidget,
         reason: '回空态，任务中心仍在（未退出 app）');
   });
 

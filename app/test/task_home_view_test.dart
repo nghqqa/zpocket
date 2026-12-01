@@ -50,6 +50,31 @@ class _HomeApp extends AppState {
   LinkPhase homePhase = LinkPhase.online;
   @override
   LinkPhase get phase => homePhase;
+
+  // 桌面目标解析（2026-11-28）：等待桌面态的结论与用户动作计数。
+  DesktopTarget? homeTarget;
+  @override
+  DesktopTarget? get desktopTarget => homeTarget;
+  int reconnects = 0;
+  int rechecks = 0;
+  int homeRefreshes = 0;
+  @override
+  Future<bool> reconnectDesktopToTarget() async {
+    reconnects++;
+    return true;
+  }
+
+  @override
+  Future<DesktopTarget?> recheckDesktopTarget() async {
+    rechecks++;
+    return homeTarget;
+  }
+
+  @override
+  Future<void> refreshWorkspaces() async {
+    homeRefreshes++;
+  }
+
   @override
   ConversationTransport get conversation => _FakeConversation();
   @override
@@ -796,5 +821,175 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(find.text('官方福利'), findsNothing);
+  });
+
+  // 桌面目标解析（2026-11-28 真机事故）：电脑端换账号后首页只剩「等待
+  // 桌面端确认…」＋「正在恢复连接」两条假话，刷新等 30 秒超时零反馈。
+  const movedTarget = DesktopTarget(
+    kind: DesktopTargetKind.movedToAccount,
+    accountId: 'acc-b',
+    accountLabel: '公司号',
+    deviceSid: 'sid-new',
+    accountIds: ['acc-b'],
+  );
+
+  Future<_HomeApp> _pumpWaiting(
+    WidgetTester tester,
+    _HomeApp app,
+  ) async {
+    await tester.pumpWidget(_host(app));
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    return app;
+  }
+
+  testWidgets('等待桌面且有解析结论：缓存条说结论；主动作只在顶部横幅出现一次', (
+    tester,
+  ) async {
+    await _narrow(tester);
+    final app = await _pumpWaiting(
+      tester,
+      _HomeApp()
+        ..tasks = rows()
+        ..homePhase = LinkPhase.waitingDesktop
+        ..homeTarget = movedTarget,
+    );
+
+    expect(find.text('电脑端已切换到账号「公司号」'), findsOneWidget);
+    expect(find.text('显示上次同步内容'), findsOneWidget,
+        reason: '缓存条只说「上次的内容」——结论由横幅说一次，两条不重复陈述');
+    expect(find.text('显示上次同步内容 · 电脑端已换账号'), findsNothing);
+    expect(find.text('项目A运行任务'), findsOneWidget, reason: '缓存首页照常保留');
+    expect(find.text('换账号重连'), findsOneWidget,
+        reason: '目检结论：上下两条各放一次同一动作属冗余，只留横幅那一处');
+
+    // 横幅的主动作是「换账号重连」：缓存条保留「刷新」＝重查下落。
+    await tester.tap(find.byKey(const ValueKey('home-stale-strip-action')));
+    await tester.pump();
+    expect(app.rechecks, 1);
+    expect(app.reconnects, 0);
+    expect(app.homeRefreshes, 0);
+
+    await tester.tap(find.text('换账号重连'));
+    await tester.pump();
+    expect(app.reconnects, 1, reason: '点横幅「换账号重连」＝改指到那个账号下的同一台机器');
+  });
+
+  testWidgets('两条堆叠横幅同规格：左缘、动作右缘、高度对齐', (tester) async {
+    await _narrow(tester);
+    await _pumpWaiting(
+      tester,
+      _HomeApp()
+        ..tasks = rows()
+        ..homePhase = LinkPhase.waitingDesktop
+        ..homeTarget = movedTarget,
+    );
+    // 1.0.11 走查：此前横幅内边距 16、缓存条 12（左缘差 4dp）；缓存条的
+    // 「刷新」是带内边距的按钮（右缘差约 14dp）；条高 56 对 35。
+    final banner = find
+        .ancestor(
+          of: find.text('换账号重连'),
+          matching: find.byType(Material),
+        )
+        .first;
+    final strip = find.byKey(const ValueKey('home-stale-strip'));
+    final bannerIcon = find.descendant(
+      of: banner,
+      matching: find.byIcon(Icons.swap_horiz),
+    );
+    final stripIcon = find.descendant(
+      of: strip,
+      matching: find.byIcon(Icons.sync),
+    );
+    expect(
+      (tester.getRect(bannerIcon).left - tester.getRect(stripIcon).left).abs(),
+      lessThanOrEqualTo(1),
+      reason: '两条的图标左缘对齐',
+    );
+    expect(
+      (tester.getRect(find.text('换账号重连')).right -
+              tester.getRect(
+                find.byKey(const ValueKey('home-stale-strip-action')),
+              )
+              .right)
+          .abs(),
+      lessThanOrEqualTo(1),
+      reason: '两条的动作文字右缘对齐',
+    );
+    expect(
+      tester.getSize(strip).height,
+      moreOrLessEquals(tester.getSize(banner).height, epsilon: 1),
+      reason: '两条同高',
+    );
+  });
+
+  testWidgets('等待桌面且查不到下落：横幅「刷新」＝立即重查，不再等 30 秒超时', (
+    tester,
+  ) async {
+    await _narrow(tester);
+    final app = await _pumpWaiting(
+      tester,
+      _HomeApp()
+        ..tasks = rows()
+        ..homePhase = LinkPhase.waitingDesktop,
+    );
+
+    expect(find.text('等待桌面端确认…（ZCode 需保持运行）'), findsOneWidget);
+    expect(find.text('显示上次同步内容'), findsOneWidget);
+    // 「刷新」上移到横幅（点横幅任意处即可），缓存条不再放第二处。
+    expect(find.text('刷新'), findsOneWidget);
+    expect(find.byKey(const ValueKey('home-stale-strip-action')), findsNothing);
+    await tester.tap(find.text('刷新'));
+    await tester.pump();
+    expect(app.rechecks, 1, reason: '未配上中继时刷新工作区只会超时');
+    expect(app.homeRefreshes, 0);
+  });
+
+  testWidgets('中继已连只差工作区桥：刷新沿用刷新工作区', (tester) async {
+    await _narrow(tester);
+    final app = await _pumpWaiting(
+      tester,
+      _HomeApp()
+        ..tasks = rows()
+        ..homePhase = LinkPhase.connecting,
+    );
+
+    // 横幅「连接中…」没有动作：缓存条保留「刷新」。
+    expect(find.byKey(const ValueKey('home-stale-strip-action')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('home-stale-strip-action')));
+    await tester.pump();
+    expect(app.homeRefreshes, 1);
+    expect(app.rechecks, 0);
+  });
+
+  testWidgets('确实不在线：横幅说不在线并自带「刷新」，没有改指动作', (
+    tester,
+  ) async {
+    await _narrow(tester);
+    final app = await _pumpWaiting(
+      tester,
+      _HomeApp()
+        ..tasks = rows()
+        ..homePhase = LinkPhase.waitingDesktop
+        ..homeTarget = const DesktopTarget(
+          kind: DesktopTargetKind.offline,
+          accountIds: [],
+        ),
+    );
+
+    expect(find.text('电脑端 ZCode 不在线，或换了账号'), findsOneWidget);
+    expect(find.text('显示上次同步内容'), findsOneWidget);
+    expect(find.text('显示上次同步内容 · 电脑端不在线'), findsNothing,
+        reason: '结论只在横幅说一次');
+    expect(find.text('换账号重连'), findsNothing);
+    // 1.0.11 走查：离线横幅提到「换了账号」却没有任何入口——「刷新」＝
+    // 立即重查下落，放在横幅上；缓存条不再重复一处。
+    expect(find.text('刷新'), findsOneWidget);
+    expect(find.byKey(const ValueKey('home-stale-strip-action')), findsNothing);
+    await tester.tap(find.text('刷新'));
+    await tester.pump();
+    expect(app.rechecks, 1);
+    expect(app.reconnects, 0);
   });
 }

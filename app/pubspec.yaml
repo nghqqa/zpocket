@@ -43,6 +43,7 @@ flutter:
 
   assets:
     - assets/brand_logos/
+    - assets/whats_new/
     # 关于页（2026-11-04）：项目许可与第三方声明随包分发、应用内可读
     - LICENSE
     - THIRD-PARTY-NOTICES.md

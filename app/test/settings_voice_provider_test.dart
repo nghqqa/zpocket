@@ -19,6 +19,12 @@ void main() {
       AppStateScope(app: app, child: const MaterialApp(home: SettingsPage())),
     );
     // 一级页点"语音输入"入口进语音子页。
+    await tester.scrollUntilVisible(
+      find.text('语音输入'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
     await tester.tap(find.text('语音输入'));
     await tester.pumpAndSettle();
     // 语音区在列表深处——滚动到目标（revealSetting 同款手法）。
@@ -93,7 +99,13 @@ void main() {
     await tester.pumpWidget(
       AppStateScope(app: app, child: const MaterialApp(home: SettingsPage())),
     );
-    // 一级页点"通知"入口 → 通知子页
+    // 一级页点"通知"入口 → 通知子页（列表含 ZPocket「已保存产物」项，先滚至可见）
+    await tester.scrollUntilVisible(
+      find.text('通知'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
     await tester.tap(find.text('通知'));
     await tester.pumpAndSettle();
     expect(find.text('审批提醒'), findsOneWidget);

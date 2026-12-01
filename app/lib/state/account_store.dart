@@ -352,12 +352,9 @@ class AccountStore {
     await _ensureMigrated();
     final list = await _readListRaw();
     if (!list.any((a) => a.id == accountId)) return;
+    // 只切换当前账号指针，不重排 account.list（account-wiring-6，：
+    // 切换当前账号/电脑时保持连线图账号列顺序稳定不跳位；新增/续期仍在首位）。
     await _write(_lastKey, accountId);
-    // 列表序=最近使用在前（listAccounts 的展示序随动）。
-    final target = list.firstWhere((a) => a.id == accountId);
-    list.removeWhere((a) => a.id == accountId);
-    list.insert(0, target);
-    await _writeListRaw(list);
   }
 
   //按账号清（auth-required 收窄用）。（

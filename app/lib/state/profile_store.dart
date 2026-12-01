@@ -205,6 +205,38 @@ class ProfileStore {
         await _writeBackup(replaced);
       });
 
+  /// 改指：把 [oldDeviceSid] 的档案整体替换为 [profile]（键随
+  /// profile.deviceSid 变）。桌面重新注册后 SID 会变，同一台机器的档案
+  /// 要跟着走；「先 remove 再 upsert」的两步在中途被杀会丢档案（
+  /// 击杀教训同源），所以读-改-写与活跃指针改写都在同一队列段内完成。
+  /// 持久活跃指针若还指着旧 SID，同步指向新 SID——冷启动直接落回这台
+  /// 电脑。旧档案不存在时等同新增。
+  Future<DeviceProfile> retargetProfile(
+    String oldDeviceSid,
+    DeviceProfile profile,
+  ) => _serialized(() async {
+    final list = [
+      ...(await _readRaw())
+          .profiles
+          .where(
+            (p) =>
+                p.deviceSid != oldDeviceSid && p.deviceSid != profile.deviceSid,
+          ),
+    ];
+    final merged = profile.copyWith(invalid: false);
+    list.add(merged);
+    await _storage.write(
+      key: '${_prefix}relay.list',
+      value: jsonEncode(list.map(_encodeProfile).toList()),
+    );
+    await _writeBackup(list);
+    const activeKey = '${_prefix}relay.active';
+    if (await _storage.read(key: activeKey) == oldDeviceSid) {
+      await _storage.write(key: activeKey, value: merged.deviceSid);
+    }
+    return merged;
+  });
+
   Future<void> removeProfile(String deviceSid) => _serialized(() async {
     final list = (await _readRaw())
         .profiles

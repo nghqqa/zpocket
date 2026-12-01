@@ -18,6 +18,7 @@ class NotifyLedgerPage extends StatelessWidget {
     'approvalPending': '等审批',
     'goalSettled': '目标结论',
     'awayAggregated': '离线聚合',
+    'welfareAvailable': '官方福利',
   };
 
   static const _outcomeLabel = {
@@ -134,6 +135,7 @@ class NotifyLedgerPage extends StatelessWidget {
                         'taskFailed' => Icons.error_outline,
                         'awayAggregated' => Icons.done_all_outlined,
                         'goalSettled' => Icons.flag_outlined,
+                        'welfareAvailable' => Icons.card_giftcard_outlined,
                         _ => Icons.task_alt_outlined,
                       },
                       size: 20,

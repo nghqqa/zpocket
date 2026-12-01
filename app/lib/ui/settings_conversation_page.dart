@@ -4,6 +4,7 @@ import '../core/localized_text.dart';
 import '../core/theme.dart';
 import '../state/app_state_scope.dart';
 import '../transport/channel_client.dart';
+import 'app_widgets.dart';
 
 /// 对话设置子页（2026-10-20）：显示工具调用开关 + 运行中收到
 /// 新消息选择器——两项原样自 settings_page 一级页迁入（文案/存储 key/
@@ -23,7 +24,7 @@ class SettingsConversationPage extends StatelessWidget {
     return Scaffold(
       backgroundColor: context.colors.background,
       appBar: AppBar(
-        title: const Text('对话', style: TextStyle(fontSize: AppType.uiLg)),
+        title: const Text('对话与首页', style: TextStyle(fontSize: AppType.uiLg)),
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
           child: Container(height: 1, color: context.colors.border),
@@ -34,6 +35,7 @@ class SettingsConversationPage extends StatelessWidget {
         builder: (context, _) => ListView(
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           children: [
+            const AppSectionHeader('对话'),
             // 工具调用显示开关（需求池 #1——用户要求工具活动显示与否可
             // 配置，参照桌面端设置里的工具组折叠开关）。
             SwitchListTile(
@@ -60,7 +62,7 @@ class SettingsConversationPage extends StatelessWidget {
               ),
               subtitle: const Text(
                 '回复中代码块的关键字/字符串等着色（对齐官方桌面端，'
-                '浅深两套自动跟随；关闭后恢复纯文本',
+                '浅深两套自动跟随；关闭后恢复纯文本）',
                 style: TextStyle(fontSize: AppType.uiCaption),
               ),
             ),
@@ -150,6 +152,21 @@ class SettingsConversationPage extends StatelessWidget {
                 );
                 if (picked != null) await app.changeFollowupMode(picked);
               },
+            ),
+            const AppSectionHeader('首页'),
+            SwitchListTile(
+              key: const ValueKey('settings-show-other-computers'),
+              secondary: const Icon(Icons.devices_other_outlined, size: 20),
+              title: const Text(
+                '首页显示其他电脑任务',
+                style: TextStyle(fontSize: AppType.uiBase),
+              ),
+              subtitle: const Text(
+                '实时汇总本账号下在线电脑（最多 3 台，离线电脑零轮询仅在已缓存时展示），退后台自动按策略省电断连',
+                style: TextStyle(fontSize: AppType.uiCaption),
+              ),
+              value: app.uiPrefs.showOtherComputers,
+              onChanged: (v) => app.uiPrefs.setShowOtherComputers(v),
             ),
           ],
         ),

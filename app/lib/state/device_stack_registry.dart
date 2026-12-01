@@ -4,9 +4,11 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../transport/connection_params.dart';
 import '../transport/relay_client.dart';
+import '../transport/relay_v2.dart';
 import '../transport/z_transport.dart';
 import 'account_store.dart';
 import 'computer_stack.dart';
+import 'desktop_target.dart';
 import 'link_phase.dart';
 import 'local_cache.dart';
 import 'notify_coordinator.dart';
@@ -32,7 +34,10 @@ class DeviceStackRegistry {
     required void Function() onStackChanged,
     required Future<void> Function(DeviceProfile profile) onPersistProfile,
     Future<void> Function(String deviceSid)? onRemoveDeviceData,
+    void Function(String accountId)? onAccountCleared,
     DeviceStackFactory? stackFactory,
+    Future<List<RelayV2Device>> Function(String accountId)? deviceListProvider,
+    Duration targetProbeDelay = const Duration(seconds: 5),
   }) : _cacheProvider = cacheProvider,
        _notifyCoordinatorProvider = notifyCoordinatorProvider,
        _phaseProvider = phaseProvider,
@@ -41,7 +46,10 @@ class DeviceStackRegistry {
        _onStackChanged = onStackChanged,
        _onPersistProfile = onPersistProfile,
        _onRemoveDeviceData = onRemoveDeviceData,
-       _stackFactory = stackFactory;
+       _onAccountCleared = onAccountCleared,
+       _stackFactory = stackFactory,
+       _deviceListProvider = deviceListProvider,
+       _targetProbeDelay = targetProbeDelay;
 
   final ProfileStore store;
   final AccountStore accountStore;
@@ -53,7 +61,15 @@ class DeviceStackRegistry {
   final void Function() _onStackChanged;
   final Future<void> Function(DeviceProfile profile) _onPersistProfile;
   final Future<void> Function(String deviceSid)? _onRemoveDeviceData;
+  final void Function(String accountId)? _onAccountCleared;
   final DeviceStackFactory? _stackFactory;
+
+  /// 测试缝：设备清单取数（生产＝官方设备列表接口，按账号凭据）。
+  final Future<List<RelayV2Device>> Function(String accountId)?
+  _deviceListProvider;
+
+  /// 进入等待桌面态多久后主动解析一次（生产 5 秒）。
+  final Duration _targetProbeDelay;
 
   List<DeviceProfile> profiles = const [];
   DeviceProfile? activeProfile;
@@ -84,6 +100,12 @@ class DeviceStackRegistry {
   /// 建栈时闭包捕获的账号 id（与 accountJwtProvider 同源）：栈复用/改绑
   /// 时校验凭据归属——变了必须重建，旧栈永远拿旧账号 JWT。
   final _stackAccountBySid = <String, String?>{};
+
+  /// 首页多电脑实时汇总：当前受首页开关托管并保活的同账号
+  /// 在线副电脑 SID 集合（不含 [activeSid]；掉线或关开关后立即摘除并 suspend）。
+  final _homeLiveSids = <String>{};
+  Set<String> get homeLiveSids => Set.unmodifiable(_homeLiveSids);
+  ComputerStack? stackOf(String deviceSid) => _stacks[deviceSid];
 
   static String? _accountOf(DeviceProfile profile) =>
       profile is AccountV2Profile ? profile.accountId : null;
@@ -135,13 +157,23 @@ class DeviceStackRegistry {
       'network-auth' => ('账号鉴权失败', '请到「添加电脑」重新登录账号'),
       'auth-required' => (
         '账号登录凭据已失效',
-        '该账号的登录凭据不存在或已过期（可能刚被删除）。到「设置 · 账号管理」'
+        '该账号的登录凭据不存在或已过期（可能刚被删除）。到「设置 · 账号与电脑」'
             '重新登录该账号后，电脑会自动接回',
       ),
       'relay-unavailable' => ('中继服务暂不可用', '服务端暂时异常，稍候自动重连；持续出现可重启桌面端试试'),
       'desktop-disconnected' => (
         '等待桌面端上线',
         '电脑上的 ZCode 不在线——在电脑端打开 ZCode 后自动恢复',
+      ),
+      // 桌面目标解析（2026-11-28）：结论明细在 registry.desktopTarget，
+      // 这里只管原因的人话。
+      'desktop-moved' => (
+        '电脑端已切换到另一个账号',
+        '这台电脑现在用别的账号在线。回到首页点「换账号重连」即可接上',
+      ),
+      'desktop-ambiguous' => (
+        '这台电脑有多个在线连接',
+        '回到首页点「选择」，挑一个连接接上',
       ),
       'device-not-owned' => (
         '这台电脑属于另一个账号',
@@ -197,6 +229,7 @@ class DeviceStackRegistry {
     final sid = updated.deviceSid;
     final old = _stacks.remove(sid);
     _stackAccountBySid.remove(sid);
+    _homeLiveSids.remove(sid);
     if (old != null) {
       _deleting.add(sid);
       try {
@@ -226,6 +259,404 @@ class DeviceStackRegistry {
     _lastRelayFailMessage = null;
     await reloadProfiles();
     await activate(updated);
+  }
+
+  // ------------------------------------------- 桌面目标解析（2026-11-28 真机事故）
+
+  static const _targetResolveMinInterval = Duration(seconds: 8);
+
+  DesktopTarget? _desktopTarget;
+  Timer? _targetProbeTimer;
+  bool _resolvingTarget = false;
+  DateTime? _lastTargetResolveAt;
+
+  /// 活跃电脑等待桌面期间的解析结论（离开等待态回到在线／改指后清空）。
+  DesktopTarget? get desktopTarget => _desktopTarget;
+
+  void _setDesktopTarget(DesktopTarget? target) {
+    _desktopTarget = target;
+    _onNotify();
+  }
+
+  /// 撤结论与在途探测（换电脑／改指／选中失效档案时）。
+  void _dropDesktopTarget() {
+    _targetProbeTimer?.cancel();
+    _targetProbeTimer = null;
+    if (_desktopTarget != null) _setDesktopTarget(null);
+  }
+
+  static String _sidMark(String sid) =>
+      sid.length > 8 ? sid.substring(0, 8) : sid;
+
+  /// 活跃栈状态变化的汇合点（AppState._onStackChanged 转调）：进入等待
+  /// 桌面态后排一次主动解析。真机上中继 0.4 秒就落进 waiting，而失败
+  /// 事件要等 30 秒超时才发——只靠失败事件，用户得对着「等待桌面端
+  /// 确认…」看半分钟才知道电脑其实换了账号。
+  void onActiveStackChanged() {
+    if (_disposed) return;
+    final stack = active;
+    final phase = stack?.computeStatus() ?? LinkPhase.offline;
+    if (stack == null || phase != LinkPhase.waitingDesktop) {
+      _targetProbeTimer?.cancel();
+      _targetProbeTimer = null;
+      // 重连抖动（waiting↔reconnecting）保留已有结论；回到在线才作废。
+      if (_desktopTarget != null &&
+          (stack == null || phase == LinkPhase.online)) {
+        _setDesktopTarget(null);
+      }
+      return;
+    }
+    if (_targetProbeTimer != null || _resolvingTarget) return;
+    if (_desktopTarget != null) return; // 已有结论，不重复查
+    final last = _lastTargetResolveAt;
+    if (last != null &&
+        DateTime.now().difference(last) < _targetResolveMinInterval) {
+      return;
+    }
+    _targetProbeTimer = Timer(_targetProbeDelay, () {
+      _targetProbeTimer = null;
+      if (_disposed) return;
+      final now = active;
+      if (now == null || now.computeStatus() != LinkPhase.waitingDesktop) return;
+      unawaited(resolveActiveDesktopTarget());
+    });
+  }
+
+  /// 解析活跃电脑的下落：按档案的机器码查各已登录账号的设备清单。
+  ///
+  /// 结论落 [desktopTarget]，并把失败原因改写成更准的一项。同账号重新
+  /// 注册（换了 SID）直接改指，其余留给用户动作。不轮询——触发点只有
+  /// 进入等待态 5 秒后、每次 desktop-disconnected 失败事件、用户点刷新。
+  Future<DesktopTarget?> resolveActiveDesktopTarget({bool force = false}) async {
+    if (_disposed) return null;
+    if (_resolvingTarget) return _desktopTarget;
+    final stack = active;
+    final profile = stack?.profile;
+    if (stack == null || profile is! AccountV2Profile || profile.invalid) {
+      return null;
+    }
+    // 无机器码（旧档案／二维码缺 mid 参数）：认不出同一台机器，不下结论。
+    // 留一行日志（同节流）——真机上「横幅不变」至少能从日志看出是这一类。
+    final mid = profile.deviceMid?.trim() ?? '';
+    if (mid.isEmpty) {
+      final lastMid = _lastTargetResolveAt;
+      if (force ||
+          lastMid == null ||
+          DateTime.now().difference(lastMid) >= _targetResolveMinInterval) {
+        _lastTargetResolveAt = DateTime.now();
+        _onLog('[target] 「${profile.label}」的档案没有机器码，无法解析桌面下落（不下结论）');
+      }
+      return null;
+    }
+    final last = _lastTargetResolveAt;
+    if (!force &&
+        last != null &&
+        DateTime.now().difference(last) < _targetResolveMinInterval) {
+      return _desktopTarget;
+    }
+    if (stack.computeStatus() != LinkPhase.waitingDesktop) {
+      if (_desktopTarget != null) _setDesktopTarget(null);
+      return null;
+    }
+    _resolvingTarget = true;
+    final sidAtStart = profile.deviceSid;
+    try {
+      // 查询顺序：绑定账号 → 当前账号 → 其余已登录账号。
+      final accounts = await accountStore.listAccounts();
+      final lastUsed = await accountStore.lastUsedAccountId;
+      final bound = profile.accountId ?? lastUsed;
+      if (bound == null) return null;
+      final order = <String>[bound];
+      for (final id in [lastUsed, ...accounts.map((a) => a.id)]) {
+        if (id != null && !order.contains(id)) order.add(id);
+      }
+      final labels = {for (final a in accounts) a.id: a.displayName};
+      final lists = <AccountDeviceList>[];
+      var complete = true;
+      for (final id in order) {
+        List<RelayV2Device>? devices;
+        try {
+          devices = await _fetchDeviceList(id);
+        } on Object catch (e) {
+          // 凭据失效／网络失败只说明「这个账号查不到」；全部账号都查
+          // 不到时不下「不在线」的结论。
+          complete = false;
+          _onLog('[target] ${labels[id] ?? '账号'} 设备清单拉取失败（contained）: $e');
+        }
+        if (devices == null) continue;
+        lists.add((accountId: id, devices: devices));
+        // 目标自身在线＝中继马上会配上，不必再查别的账号。
+        if (id == bound &&
+            devices.any(
+              (d) => d.online && d.deviceSid == profile.deviceSid,
+            )) {
+          break;
+        }
+      }
+      if (_disposed) return null;
+      final nowProfile = active?.profile;
+      if (nowProfile is! AccountV2Profile ||
+          nowProfile.deviceSid != sidAtStart) {
+        return _desktopTarget; // 解析期间用户切了电脑：结论不落地
+      }
+      final target = resolveDesktopTarget(
+        profile: profile,
+        boundAccountId: bound,
+        lists: lists,
+        complete: complete,
+        accountLabels: labels,
+      );
+      _onLog(
+        '[target] 解析：账号 ${order.length} 个、取回 ${lists.length} 份、'
+        '结论=${target ?? "无（目标自身在线或无法判定）"}',
+      );
+      _setDesktopTarget(target);
+      if (target != null) _recordTargetDiagnosis(profile, target);
+      if (target?.kind == DesktopTargetKind.reregistered) {
+        await _retargetProfile(
+          profile,
+          accountId: bound,
+          deviceSid: target!.deviceSid!,
+          deviceName: target.deviceName,
+          reason: 'reregistered',
+        );
+      }
+      // 返回本次的结论（同账号已自动改指：状态里的结论随之清空）。
+      return target;
+    } finally {
+      _resolvingTarget = false;
+      _lastTargetResolveAt = DateTime.now();
+    }
+  }
+
+  Future<List<RelayV2Device>> _fetchDeviceList(String accountId) async {
+    final injected = _deviceListProvider;
+    if (injected != null) return injected(accountId);
+    final api = RelayV2Api(
+      origin: relayV2DefaultOrigin(),
+      jwtProvider: () => accountStore.readJwtFor(accountId),
+    );
+    try {
+      return await api.listDevices();
+    } finally {
+      api.close();
+    }
+  }
+
+  /// 解析结论回写失败诊断（UI 与切回电脑的 2 分钟回捞窗同源）。只有
+  /// 需要用户动作的两类才改写原因；「不在线」沿用原 desktop-disconnected。
+  void _recordTargetDiagnosis(AccountV2Profile profile, DesktopTarget target) {
+    final moved = target.kind == DesktopTargetKind.movedToAccount;
+    if (!moved && target.kind != DesktopTargetKind.ambiguous) return;
+    final reason = moved ? 'desktop-moved' : 'desktop-ambiguous';
+    final message = moved
+        ? '电脑端已切换到账号「${target.accountLabel ?? target.accountId}」'
+        : '这台电脑有多个在线连接';
+    final sid = profile.deviceSid;
+    final prev = _failureBySid[sid];
+    _failureBySid[sid] = (
+      reason: reason,
+      message: message,
+      at: prev?.at ?? DateTime.now(),
+    );
+    if (sid == activeSid) updateRelayFailure(reason, message);
+  }
+
+  /// 用户动作「换账号重连」：把活跃电脑改指到解析出的目标。改绑是
+  /// 破坏性语义（multi-account-ux-1 批2 拍板须显式确认）——横幅写明
+  /// 目标账号，点按即确认，不再叠一层弹窗；旧账号在这台电脑上的连接
+  /// 本就已随桌面换账号失效，没有活连接可破坏。返回是否已发起改指。
+  Future<bool> reconnectActiveDesktopToTarget() async {
+    if (_disposed) return false;
+    var target = _desktopTarget;
+    if (target == null &&
+        (_lastRelayFailReason == 'desktop-moved' ||
+            _lastRelayFailReason == 'desktop-ambiguous')) {
+      // 切回这台电脑时回捞到的只有原因（结论明细不持久）——补一次解析。
+      target = await resolveActiveDesktopTarget(force: true);
+    }
+    final profile = activeProfile;
+    final sid = target?.deviceSid;
+    final account = target?.accountId;
+    if (target == null || sid == null || account == null) return false;
+    if (profile is! AccountV2Profile) return false;
+    if (target.kind != DesktopTargetKind.movedToAccount &&
+        target.kind != DesktopTargetKind.reregistered) {
+      return false;
+    }
+    await _retargetProfile(
+      profile,
+      accountId: account,
+      deviceSid: sid,
+      deviceName: target.deviceName,
+      reason: 'user-reconnect',
+    );
+    return true;
+  }
+
+  /// 「账号与电脑」连线图的概览：各已登录账号的设备清单一次取齐，给
+  /// 每台电脑各自定位。进页面/点刷新才取（不轮询），20 秒内复用上次
+  /// 结果（页面重建不重复拉），在飞请求共享。某账号清单拉不到只算查不到
+  /// （complete=false），界面据此提示状态可能不准。
+  Future<DesktopOverview> desktopOverview({bool force = false}) async {
+    final cached = _overviewCache;
+    if (!force &&
+        cached != null &&
+        DateTime.now().difference(cached.at) < _overviewTtl) {
+      return cached;
+    }
+    final inFlight = _overviewInFlight;
+    if (inFlight != null) return inFlight;
+    final future = _loadDesktopOverview();
+    _overviewInFlight = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_overviewInFlight, future)) _overviewInFlight = null;
+    }
+  }
+
+  static const _overviewTtl = Duration(seconds: 20);
+  DesktopOverview? _overviewCache;
+  Future<DesktopOverview>? _overviewInFlight;
+
+  Future<DesktopOverview> _loadDesktopOverview() async {
+    final accounts = await accountStore.listAccounts();
+    final lastUsed = await accountStore.lastUsedAccountId;
+    final labels = {for (final a in accounts) a.id: a.displayName};
+    final lists = <AccountDeviceList>[];
+    var complete = true;
+    for (final a in accounts) {
+      try {
+        lists.add((accountId: a.id, devices: await _fetchDeviceList(a.id)));
+      } on Object catch (e) {
+        complete = false;
+        _onLog('[overview] ${a.displayName} 设备清单拉取失败（contained）: $e');
+      }
+    }
+    final bySid = <String, DesktopTarget>{};
+    for (final p in profiles.whereType<AccountV2Profile>()) {
+      if (p.invalid) continue;
+      final bound = p.accountId ?? lastUsed;
+      if (bound == null) continue;
+      final target = locateDesktopTarget(
+        profile: p,
+        boundAccountId: bound,
+        lists: lists,
+        complete: complete,
+        accountLabels: labels,
+      );
+      if (target != null) bySid[p.deviceSid] = target;
+    }
+    final discovered = discoverOnlineDesktops(lists: lists, profiles: profiles);
+    final overview = DesktopOverview(
+      bySid: bySid,
+      discoveredOnline: discovered,
+      complete: complete,
+      at: DateTime.now(),
+    );
+    _overviewCache = overview;
+    return overview;
+  }
+
+  /// 连线图里对某台电脑点「改绑并连接／接上新身份并连接」：把 [profile]
+  /// 改指到概览给出的目标（另一账号下的同一台机器，或同账号的新 SID）。
+  /// 弹层里写明目标账号即确认（与首页横幅同口径，不叠弹窗）。多个在线
+  /// 连接（ambiguous）不给走——由界面引去设备列表挑。
+  Future<bool> reconnectProfileToTarget(
+    AccountV2Profile profile,
+    DesktopTarget target,
+  ) async {
+    if (_disposed) return false;
+    final sid = target.deviceSid;
+    final account = target.accountId;
+    if (sid == null || account == null) return false;
+    if (target.kind != DesktopTargetKind.movedToAccount &&
+        target.kind != DesktopTargetKind.reregistered) {
+      return false;
+    }
+    // 以注册表里的现档案为准（调用方可能持有页面重建前的旧对象）。
+    final current = profileOf(profile.deviceSid);
+    if (current is! AccountV2Profile) return false;
+    await _retargetProfile(
+      current,
+      accountId: account,
+      deviceSid: sid,
+      deviceName: target.deviceName,
+      reason: 'wiring-reconnect',
+    );
+    return true;
+  }
+
+  /// 把 [old] 档案改指到同一台机器的新目标并重建连接。入口：同账号重新
+  /// 注册的自动接续、首页横幅「换账号重连」、配对页再次选中同一台机器、
+  /// 连线图里对某台电脑改绑并连接。档案原子替换（旧 SID 条目消失，不并排
+  /// 多出一条「同一台电脑」）→ 拆旧栈（跨账号时同步清旧账号的缓存/草稿/
+  /// 排队——防新账号接回同电脑先闪上一账号的任务标题；同账号不清也不迁，
+  /// 旧 SID 名下的数据留在盘上）→ 激活新目标。
+  Future<void> _retargetProfile(
+    AccountV2Profile old, {
+    required String deviceSid,
+    required String? accountId,
+    String? deviceMid,
+    String? deviceName,
+    required String reason,
+    bool shouldActivate = true,
+  }) async {
+    final oldSid = old.deviceSid;
+    final accountChanged = old.accountId != accountId;
+    _onLog(
+      '[target] 改指「${old.label}」($reason)：'
+      '${_sidMark(oldSid)}→${_sidMark(deviceSid)}，'
+      '账号${accountChanged ? '变更' : '不变'}',
+    );
+    _dropDesktopTarget();
+    _overviewCache = null;
+    final updated = old.retarget(
+      deviceSid: deviceSid,
+      accountId: accountId,
+      deviceMid: deviceMid,
+      deviceName: deviceName,
+    );
+    final wasActive = activeSid == oldSid;
+    await store.retargetProfile(oldSid, updated);
+    final stale = _stacks.remove(oldSid);
+    _stackAccountBySid.remove(oldSid);
+    _homeLiveSids.remove(oldSid);
+    if (stale != null) {
+      _deleting.add(oldSid);
+      try {
+        stale.removeListener(_onStackChanged);
+        try {
+          await stale.disposeStack();
+        } catch (e) {
+          _onLog('dispose stack on retarget failed (contained): $e');
+        }
+        _notifyCoordinatorProvider()?.detachStack(oldSid, ifStack: stale);
+      } finally {
+        _deleting.remove(oldSid);
+      }
+    }
+    // 失败记录与旧账号数据按 SID 落在盘上，与「此刻有没有活栈」无关。
+    _failureBySid.remove(oldSid);
+    if (accountChanged) {
+      try {
+        await _onRemoveDeviceData?.call(oldSid);
+      } catch (e) {
+        _onLog('remove device data on retarget failed (contained): $e');
+      }
+    }
+    _lastRelayFailReason = null;
+    _lastRelayFailMessage = null;
+    _lastRelayFailAt = null;
+    _lastTargetResolveAt = null;
+    if (wasActive) {
+      activeSid = null;
+      activeProfile = null;
+    }
+    await reloadProfiles();
+    if (shouldActivate || wasActive) await activate(updated);
+    _onNotify();
   }
 
   Future<void> addComputer(String rawUrl, {String? label}) async {
@@ -276,6 +707,44 @@ class DeviceStackRegistry {
       throw const FormatException('V2 连接缺少设备 sid（请从设备列表选择电脑）');
     }
     final boundAccount = accountId ?? await accountStore.lastUsedAccountId;
+    // 同一台机器只留一个档案：官方按 device_mid 聚合设备项，SID 只是
+    // 连接与业务状态的隔离键——桌面重新注册后 SID 会变，再次选中它时
+    // 改指原档案（标签/备注保留），而不是并排多出一条「同一台电脑」。
+    final mid = params.deviceMid?.trim() ?? '';
+    final sameMachine = mid.isEmpty
+        ? null
+        : profiles
+              .whereType<AccountV2Profile>()
+              .where(
+                (p) =>
+                    !p.invalid &&
+                    p.deviceSid != sid &&
+                    (p.deviceMid ?? '').trim() == mid,
+              )
+              .firstOrNull;
+    if (sameMachine != null) {
+      final sameMachineAccount = sameMachine.accountId;
+      if (!forceRebind &&
+          sameMachineAccount != null &&
+          boundAccount != null &&
+          sameMachineAccount != boundAccount) {
+        throw AccountRebindRequired(
+          deviceSid: sid,
+          deviceLabel: sameMachine.label,
+          fromAccountId: sameMachineAccount,
+          toAccountId: boundAccount,
+        );
+      }
+      await _retargetProfile(
+        sameMachine,
+        deviceSid: sid,
+        deviceMid: mid,
+        deviceName: params.deviceName,
+        accountId: boundAccount ?? sameMachineAccount,
+        reason: 'pairing-same-machine',
+      );
+      return;
+    }
     final profile = await store.upsertProfile(
       AccountV2Profile(
         deviceSid: sid,
@@ -291,6 +760,7 @@ class DeviceStackRegistry {
         addedAt: DateTime.now(),
       ),
     );
+    _overviewCache = null;
     await reloadProfiles();
     await activate(profile);
   }
@@ -308,9 +778,11 @@ class DeviceStackRegistry {
     // 删除）——旧实现先拆栈再写档案，备份失败留下"连接已拆但档案还在"
     // 的半途态（用户重试时这台电脑已不在线）。
     await store.removeProfile(sid);
+    _overviewCache = null;
     _deleting.add(sid);
     final stack = _stacks.remove(sid);
     _stackAccountBySid.remove(sid);
+    _homeLiveSids.remove(sid);
     try {
       if (stack != null) {
         stack.removeListener(_onStackChanged);
@@ -380,6 +852,21 @@ class DeviceStackRegistry {
   /// 吞错（排队者的错误仍由各自调用方收到）。
   Future<void>? _activateChain;
 
+  /// 所有激活入口（普通切换、新配对、同机改指）统一在这里同步当前账号；
+  /// AppState、顶栏、连线图与福利归属因此不会再各自指向不同账号。
+  Future<void> _syncCurrentAccount(DeviceProfile profile) async {
+    if (profile is! AccountV2Profile || profile.accountId == null) return;
+    final accountId = profile.accountId!;
+    try {
+      if (await accountStore.lastUsedAccountId != accountId) {
+        await accountStore.setLastUsed(accountId);
+      }
+    } catch (e) {
+      // 连接已激活，默认账号偏好写盘失败不能反过来拆掉连接。
+      _onLog('activate account sync failed (contained): $e');
+    }
+  }
+
   Future<void> activate(DeviceProfile profile) {
     final wait = _activateChain;
     final run = wait == null
@@ -400,6 +887,7 @@ class DeviceStackRegistry {
       final prev = active;
       activeSid = null;
       activeProfile = profile;
+      _dropDesktopTarget();
       // （批2）：持久指针同步清位——否则冷启动自动激活旧设备，
       // 用户本次"选中失效档案"的语义在重启后被撤销（三处收尾同款）。
       unawaited(_persistActiveDeviceSid(null));
@@ -414,6 +902,10 @@ class DeviceStackRegistry {
       throw StateError('device is being removed (sid=$sid)');
     }
     var prev = active;
+    // 换电脑：上一台的等待桌面结论与在途探测不带走（切回来时由 2 分钟
+    // 回捞窗补一次解析）。
+    if (activeSid != sid) _dropDesktopTarget();
+    _homeLiveSids.remove(sid);
     activeSid = sid;
     unawaited(_persistActiveDeviceSid(sid));
 
@@ -432,6 +924,7 @@ class DeviceStackRegistry {
       final stale = stack;
       _stacks.remove(sid);
       _stackAccountBySid.remove(sid);
+      _homeLiveSids.remove(sid);
       stale.removeListener(_onStackChanged);
       if (identical(prev, stale)) prev = null;
       try {
@@ -466,6 +959,12 @@ class DeviceStackRegistry {
       if (recent != null &&
           DateTime.now().difference(recent.at) <= const Duration(minutes: 2)) {
         updateRelayFailure(recent.reason, recent.message);
+        // 桌面目标解析的结论明细不随失败记录持久（切走再切回只回捞到
+        // 原因）——补一次解析把「换账号重连」的目标找回来。
+        if (recent.reason == 'desktop-moved' ||
+            recent.reason == 'desktop-ambiguous') {
+          unawaited(resolveActiveDesktopTarget(force: true));
+        }
       }
       _onNotify();
       unawaited(
@@ -486,11 +985,127 @@ class DeviceStackRegistry {
         }),
       );
     }
-    if (prev != null && prev != stack) await prev.demote();
+    try {
+      if (prev != null && prev != stack) await prev.demote();
+    } finally {
+      // demote 异常也不能让 activeProfile 与当前账号永久分叉。
+      await _syncCurrentAccount(targetProfile);
+    }
   }
 
   Future<void> debugStackFailure(ComputerStack stack, RelayFailure f) =>
       onStackFailure(stack, f);
+
+  /// 为首页实时汇总连接（或复用恢复）一台同账号在线副电脑。
+  /// 不改 [activeSid]，仅标记为首页汇总托管栈并降级保活（省电：释放会话详情订阅）。
+  Future<void> connectHomeLiveStack(AccountV2Profile profile) async {
+    final sid = profile.deviceSid;
+    if (_disposed || _deleting.contains(sid) || profile.invalid || sid == activeSid) {
+      return;
+    }
+    final targetProfile = profileOf(sid) ?? profile;
+    var stack = _stacks[sid];
+    if (stack != null &&
+        !stack.disposed &&
+        _stackAccountBySid.containsKey(sid) &&
+        _stackAccountBySid[sid] != _accountOf(targetProfile)) {
+      final stale = stack;
+      _stacks.remove(sid);
+      _stackAccountBySid.remove(sid);
+      _homeLiveSids.remove(sid);
+      stale.removeListener(_onStackChanged);
+      try {
+        await stale.disposeStack();
+      } catch (e) {
+        _onLog('dispose stale home-live stack failed (contained): $e');
+      }
+      _notifyCoordinatorProvider()?.detachStack(sid, ifStack: stale);
+      _failureBySid.remove(sid);
+      stack = null;
+    }
+    if (stack == null || stack.disposed) {
+      _stacks.remove(sid);
+      stack = _createStack(targetProfile, onStackFailure);
+      _stackAccountBySid[sid] = _accountOf(targetProfile);
+      stack.onPersistProfile = _onPersistProfile;
+      stack.addListener(_onStackChanged);
+      _stacks[sid] = stack;
+      _notifyCoordinatorProvider()?.attachStack(stack);
+      _homeLiveSids.add(sid);
+      _onNotify();
+      unawaited(
+        stack
+            .start()
+            .then((_) => stack!.demote())
+            .catchError((Object e) {
+              _onLog('home-live stack start error (contained): $e');
+            }),
+      );
+      return;
+    }
+    stack.profile = targetProfile;
+    _homeLiveSids.add(sid);
+    _onNotify();
+    unawaited(
+      stack
+          .pokeOrResume()
+          .then((_) => stack!.demote())
+          .catchError((Object e) {
+            _onLog('home-live stack resume error (contained): $e');
+          }),
+    );
+  }
+
+  /// 挂起单台首页汇总副栈（绝不挂起当前主栈 [activeSid]）。
+  Future<void> suspendHomeLiveStack(String sid) async {
+    _homeLiveSids.remove(sid);
+    if (sid == activeSid) return;
+    final stack = _stacks[sid];
+    if (stack == null || stack.disposed || stack.suspended) return;
+    try {
+      await stack.suspend();
+    } catch (e) {
+      _onLog('suspend home-live stack failed (contained): $e');
+    }
+  }
+
+  /// 挂起全部非活跃的首页汇总副栈（开关关闭／退后台断连超时时调用）。
+  Future<void> suspendAllHomeLiveStacks() async {
+    final sids = _homeLiveSids.toList();
+    _homeLiveSids.clear();
+    await Future.wait([
+      for (final sid in sids) suspendHomeLiveStack(sid),
+    ]);
+  }
+
+  /// 状态变化时巡检首页副栈：一旦进入 waitingDesktop／kicked／error／invalid，
+  /// 立即退出汇总池并 suspend 停轮询（零后台轮询守则）。
+  void handleInactiveHomeLiveStateChanges() {
+    for (final sid in _homeLiveSids.toList()) {
+      if (sid == activeSid) {
+        _homeLiveSids.remove(sid);
+        continue;
+      }
+      final stack = _stacks[sid];
+      if (stack == null || stack.disposed || stack.suspended) {
+        _homeLiveSids.remove(sid);
+        continue;
+      }
+      final st = stack.computeStatus();
+      if (st == LinkPhase.waitingDesktop ||
+          st == LinkPhase.kicked ||
+          st == LinkPhase.error ||
+          st == LinkPhase.invalid) {
+        _homeLiveSids.remove(sid);
+        _onLog('[home-live] auto-suspend offline/error secondary sid=$sid ($st)');
+        unawaited(
+          stack.suspend().catchError((Object e) {
+            _onLog('auto-suspend home-live failed (contained): $e');
+          }),
+        );
+      }
+    }
+  }
 
   void debugRegisterStackForTest(ComputerStack stack) {
     final sid = stack.profile.deviceSid;
@@ -550,6 +1165,7 @@ class DeviceStackRegistry {
         entry.value.removeListener(_onStackChanged);
         _stacks.remove(entry.key);
         _stackAccountBySid.remove(entry.key);
+        _homeLiveSids.remove(entry.key);
       }
     }
     // 拆栈窗口登记（状态层批）：逐栈 dispose 的 await 期间 activate 同
@@ -636,6 +1252,7 @@ class DeviceStackRegistry {
             failedLastUsed;
         if (failedAccount != null) {
           await accountStore.clearAccount(failedAccount);
+          _onAccountCleared?.call(failedAccount);
         }
         bool matchesAccount(DeviceProfile p) =>
             failedAccount != null &&
@@ -654,6 +1271,7 @@ class DeviceStackRegistry {
             entry.value.removeListener(_onStackChanged);
             _stacks.remove(entry.key);
             _stackAccountBySid.remove(entry.key);
+            _homeLiveSids.remove(entry.key);
           }
         }
         _deleting.addAll(doomed.keys);
@@ -694,6 +1312,7 @@ class DeviceStackRegistry {
         final updated = profile.copyWith(invalid: true);
         _stacks.remove(sid);
         _stackAccountBySid.remove(sid);
+        _homeLiveSids.remove(sid);
         stack.removeListener(_onStackChanged);
         // 逐栈容错+收尾对齐：dispose 抛出
         // 此前会中断后续 store/reload 收尾；detachStack/_failureBySid 清
@@ -713,12 +1332,26 @@ class DeviceStackRegistry {
         await reloadProfiles();
       case 'device-not-owned':
       case 'kicked':
+        break;
       case 'desktop-disconnected':
+        // 等待桌面超时／掉线宽限到期：查一下这台电脑的下落（同账号换
+        // 了 SID 自动接续；换到别的账号则给出一键改指）。
+        if (sid == activeSid) unawaited(resolveActiveDesktopTarget());
         break;
       default:
         break;
     }
     if (_disposed) return;
+    if (sid != activeSid && _homeLiveSids.remove(sid)) {
+      _onLog(
+        '[home-live] suspend secondary on failure (sid=$sid reason=${f.reason})',
+      );
+      unawaited(
+        stack.suspend().catchError((Object e) {
+          _onLog('suspend failed secondary failed (contained): $e');
+        }),
+      );
+    }
     _onNotify();
   }
 
@@ -729,9 +1362,11 @@ class DeviceStackRegistry {
   Future<void> dispose() {
     if (_disposed) return Future<void>.value();
     _disposed = true;
+    _targetProbeTimer?.cancel();
     final stacks = List<ComputerStack>.of(_stacks.values);
     _stacks.clear();
     _stackAccountBySid.clear();
+    _homeLiveSids.clear();
     final futures = <Future<void>>[];
     for (final stack in stacks) {
       stack.removeListener(_onStackChanged);

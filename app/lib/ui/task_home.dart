@@ -26,6 +26,7 @@ class TaskHomeItem {
   final int waiting;
   final bool collapsed;
   final String? groupKey;
+  final String? deviceLabel;
   final Map<String, dynamic>? task;
 
   const TaskHomeItem._({
@@ -37,6 +38,7 @@ class TaskHomeItem {
     this.waiting = 0,
     this.collapsed = false,
     this.groupKey,
+    this.deviceLabel,
     this.task,
   });
 
@@ -55,6 +57,7 @@ class TaskHomeItem {
     required int running,
     required int waiting,
     required bool collapsed,
+    String? deviceLabel,
   }) => TaskHomeItem._(
     kind: TaskHomeItemKind.group,
     key: 'group:$key',
@@ -64,11 +67,12 @@ class TaskHomeItem {
     waiting: waiting,
     collapsed: collapsed,
     groupKey: key,
+    deviceLabel: deviceLabel,
   );
 
   factory TaskHomeItem.task(Map<String, dynamic> task) => TaskHomeItem._(
     kind: TaskHomeItemKind.task,
-    key: 'task:${task['taskId']}',
+    key: 'task:${task['homeRowKey'] ?? task['taskId']}',
     title: '${task['title'] ?? ''}',
     task: task,
   );
@@ -269,6 +273,70 @@ List<Map<String, dynamic>> prepareTaskHomeRows({
   return out;
 }
 
+/// 首页多电脑实时汇总的单台在线源数据。
+class HomeComputerSource {
+  const HomeComputerSource({
+    required this.deviceSid,
+    required this.deviceLabel,
+    required this.workspaceTasks,
+    required this.projectTasks,
+    required this.projects,
+    this.currentTasks = const [],
+    this.isPrimary = false,
+    this.stale = false,
+  });
+
+  final String deviceSid;
+  final String deviceLabel;
+  final List<Map<String, dynamic>> workspaceTasks;
+  final List<Map<String, dynamic>> projectTasks;
+  final List<Map<String, dynamic>> projects;
+  final List<Map<String, dynamic>> currentTasks;
+  final bool isPrimary;
+  final bool stale;
+}
+
+/// 合并多台同账号在线电脑的首页任务行：附带 deviceSid/deviceLabel/isOtherComputer/homeRowKey，
+/// 多台并列时隔离同名项目组，按最新活跃倒序。
+List<Map<String, dynamic>> prepareMultiComputerTaskHomeRows(
+  List<HomeComputerSource> sources,
+) {
+  if (sources.isEmpty) return const [];
+  final multi = sources.length > 1;
+  final merged = <Map<String, dynamic>>[];
+  for (final src in sources) {
+    final baseRows = prepareTaskHomeRows(
+      workspaceTasks: src.workspaceTasks,
+      projectTasks: src.projectTasks,
+      projects: src.projects,
+      currentTasks: src.currentTasks,
+    );
+    final rows = src.stale ? sanitizeTaskHomePreviewRows(baseRows) : baseRows;
+    for (final row in rows) {
+      final taskId = '${row['taskId'] ?? ''}';
+      final rawGroupKey = '${row['homeGroupKey'] ?? 'conversations'}';
+      final rowKey = '${src.deviceSid}::$taskId';
+      merged.add({
+        ...row,
+        'deviceSid': src.deviceSid,
+        'deviceLabel': src.deviceLabel,
+        'isOtherComputer': !src.isPrimary,
+        'homeRowKey': rowKey,
+        'homeGroupKey': multi ? '${src.deviceSid}::$rawGroupKey' : rawGroupKey,
+      });
+    }
+  }
+  merged.sort((a, b) {
+    final byTime = _updated(b).compareTo(_updated(a));
+    if (byTime != 0) return byTime;
+    final ao = a['isOtherComputer'] == true ? 1 : 0;
+    final bo = b['isOtherComputer'] == true ? 1 : 0;
+    if (ao != bo) return ao.compareTo(bo);
+    return '${a['homeRowKey'] ?? ''}'.compareTo('${b['homeRowKey'] ?? ''}');
+  });
+  return merged;
+}
+
 bool _isRunning(Map<String, dynamic> t) =>
     isRunningPhase('${t['homeStatus'] ?? ''}');
 
@@ -403,8 +471,15 @@ List<TaskHomeItem> buildTaskHomeItems({
       final ao = (groups[a]!.first['homeGroupOrder'] as num).toInt();
       final bo = (groups[b]!.first['homeGroupOrder'] as num).toInt();
       if (ao != bo) return ao.compareTo(bo);
-      return '${groups[a]!.first['homeGroupTitle']}'.compareTo(
+      final byTitle = '${groups[a]!.first['homeGroupTitle']}'.compareTo(
         '${groups[b]!.first['homeGroupTitle']}',
+      );
+      if (byTitle != 0) return byTitle;
+      final aOther = groups[a]!.first['isOtherComputer'] == true ? 1 : 0;
+      final bOther = groups[b]!.first['isOtherComputer'] == true ? 1 : 0;
+      if (aOther != bOther) return aOther.compareTo(bOther);
+      return '${groups[a]!.first['deviceLabel'] ?? ''}'.compareTo(
+        '${groups[b]!.first['deviceLabel'] ?? ''}',
       );
     });
   for (final key in keys) {
@@ -419,6 +494,7 @@ List<TaskHomeItem> buildTaskHomeItems({
         running: group.where(_isRunning).length,
         waiting: group.where(_isWaiting).length,
         collapsed: collapsed,
+        deviceLabel: first['deviceLabel'] as String?,
       ),
     );
     if (!collapsed) {

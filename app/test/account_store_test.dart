@@ -394,4 +394,33 @@ void main() {
         list2.firstWhere((p) => p.deviceSid == 'sid-2') as AccountV2Profile;
     expect(legacy.accountId, isNull);
   });
+
+  test('setLastUsed 只切换当前账号指针，不重排 listAccounts 位置（account-wiring-6 红绿）', () async {
+    final mem = _MemStorage();
+    final store = AccountStore(storage: mem);
+    final a = await store.save(
+      jwt: _jwt(payload: {'sub': 'acc-a'}),
+      provider: 'bigmodel',
+    );
+    final b = await store.save(
+      jwt: _jwt(payload: {'sub': 'acc-b'}),
+      provider: 'zai',
+    );
+    final c = await store.save(
+      jwt: _jwt(payload: {'sub': 'acc-c'}),
+      provider: 'bigmodel',
+    );
+    final beforeOrder = (await store.listAccounts()).map((e) => e.id).toList();
+    expect(beforeOrder, [c, b, a]);
+    expect(await store.lastUsedAccountId, a);
+
+    await store.setLastUsed(b);
+    expect(await store.lastUsedAccountId, b);
+    expect(
+      (await store.listAccounts()).map((e) => e.id).toList(),
+      beforeOrder,
+      reason: '切换当前账号不得重排列表顺序，否则连线图整行跳位',
+    );
+    expect(await store.mostRecentAccountId, c, reason: '最近登录账号仍保持 c');
+  });
 }

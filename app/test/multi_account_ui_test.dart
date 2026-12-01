@@ -90,6 +90,15 @@ class _MultiAccountApp extends AppState {
   @override
   List<DeviceProfile> profiles = const [];
 
+  DeviceProfile? activated;
+
+  @override
+  Future<void> activate(DeviceProfile profile) async {
+    activated = profile;
+    activeProfile = profile;
+    notifyListeners();
+  }
+
   Future<void> seed() async {
     await accountStore.save(jwt: _jwt('acc-a'), provider: 'bigmodel');
     await accountStore.save(jwt: _jwt('acc-b'), provider: 'zai');
@@ -119,7 +128,10 @@ Future<void> _pump(WidgetTester tester, Widget child) async {
 }
 
 void main() {
-  testWidgets('账号管理页：清单/当前标记/设为当前/删除守卫', (tester) async {
+  // account-wiring-1（2026-11-28）：账号管理页改为账号↔电脑连线图。
+  // 语义变化（用户拍板）：「设为当前」从行内 chip 收进账号块的弹层（块上
+  // 仍写「设为当前 ›」作提示）——整块 ≥48dp 才 compliant；删除仍经确认框。
+  testWidgets('账号管理页：连线图分组/当前标记/设为当前/删除守卫', (tester) async {
     tester.view.physicalSize = const Size(375, 806);
     tester.view.devicePixelRatio = 1.0;
     final app = _MultiAccountApp(_MemStorage());
@@ -132,26 +144,33 @@ void main() {
       ),
     );
 
-    // 两个账号各一行；acc-b（后保存）=当前。
+    // 两个账号各一块；各自的电脑落在同一行组（连线图的分组）。
     expect(find.byKey(const ValueKey('account-acc-a')), findsOneWidget);
     expect(find.byKey(const ValueKey('account-acc-b')), findsOneWidget);
-    // multi-account-ux-1 批1：副标题改为「当前账号 [· N 台电脑][· 连接中]」
-    // ——内部 id 不再直出（短标签/备注名才是用户可读标识）。
-    expect(find.text('当前账号 · 1 台电脑'), findsOneWidget,
-        reason: '当前账号行显示名下电脑数（批1 关联可见性）');
-    // 非当前账号有「设为当前」。
-    expect(find.byKey(const ValueKey('account-use-acc-a')), findsOneWidget);
+    expect(find.byKey(const ValueKey('computer-sid-a')), findsOneWidget);
+    expect(find.byKey(const ValueKey('computer-sid-b')), findsOneWidget);
+    // acc-b（显式设为当前）＝当前账号；非当前账号块写「设为当前 ›」。
+    expect(find.text('当前账号'), findsOneWidget);
+    expect(find.text('设为当前 ›'), findsOneWidget,
+        reason: '内部 id 不再直出，块上是动作提示');
 
-    await tester.tap(find.byKey(const ValueKey('account-use-acc-a')));
-    await tester.pump(const Duration(milliseconds: 200));
-    // lastUsed 已持久翻转（存储层直证——重进页面显示随动）。
-    expect(await app.accountStore.lastUsedAccountId, 'acc-a');
-
-    // 删除守卫：绑定电脑数提示出现在确认框（2026-11-05 反馈③：
-    // 重命名/删除收进 ⋮ 菜单——先开行尾菜单再点删除）。
+    // 设为当前：点账号块 → 弹层 → 「设为当前」。
     await tester.tap(find.byKey(const ValueKey('account-menu-acc-a')));
-    await tester.pumpAndSettle(const Duration(milliseconds: 100));
-    expect(find.text('删除账号'), findsOneWidget, reason: '行尾菜单已展开');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const ValueKey('account-use-acc-a')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // lastUsed 已持久翻转，且当前电脑也切到该账号名下——两个「当前」
+    // 不再是互不跟随的两套指针。
+    expect(await app.accountStore.lastUsedAccountId, 'acc-a');
+    expect(app.activated?.deviceSid, 'sid-a');
+
+    // 删除守卫：绑定电脑数提示出现在确认框。
+    await tester.tap(find.byKey(const ValueKey('account-menu-acc-a')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('删除账号'), findsOneWidget, reason: '账号操作弹层已展开');
     await tester.tap(find.text('删除账号').last);
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
     expect(find.textContaining('台电脑档案'), findsOneWidget,
@@ -159,10 +178,10 @@ void main() {
     expect(find.byKey(const ValueKey('account-remove-ok')), findsOneWidget);
   });
 
-  // 2026-11-05 反馈③：真机（大字号）非当前账号行被「设为当前」+双图标
-  // 挤到标题断词（bigm/odel）、副标题不可读。重构后文本列 Expanded 恒定
-  // 占宽——1.3× 字号下标题仍单行、整页无溢出异常。
-  testWidgets('账号行 1.3× 字号：非当前账号标题不断词不溢出', (tester) async {
+  // 2026-11-05 反馈③：真机（大字号）账号行被「设为当前」+双图标挤到标题
+  // 断词（bigm/odel）、副标题不可读。连线图的账号块是固定列宽的紧凑块——
+  // 1.3× 字号下标题仍单行、整页无溢出异常。
+  testWidgets('账号块 1.3× 字号：标题不断词不溢出', (tester) async {
     tester.view.physicalSize = const Size(375, 806);
     tester.view.devicePixelRatio = 1.0;
     final app = _MultiAccountApp(_MemStorage());
@@ -181,17 +200,18 @@ void main() {
     expect(tester.takeException(), isNull, reason: '整页无布局异常');
     final title = find.descendant(
       of: find.byKey(const ValueKey('account-acc-a')),
-      matching: find.text('bigmodel'),
+      matching: find.text('bi·acc-'),
     );
-    expect(title, findsOneWidget, reason: '账号标题按 provider 回退渲染');
+    expect(title, findsOneWidget, reason: '账号标题统一走 displayName（不断词）');
     final rp = tester.renderObject<RenderParagraph>(title);
-    // 单行判定：1.3×（14×1.3≈18.2px）单行高度远低于 30；断词两行则 ~48。
+    // 单行判定：1.3×（13×1.3≈16.9）单行高度远低于 30；断词两行则 ~44。
     expect(
       rp.size.height,
       lessThan(30),
       reason: '标题单行完整（不再 bigm/odel 断词）',
     );
-    expect(find.text('设为当前'), findsOneWidget, reason: '紧凑 chip 在场');
+    // 精确匹配（底部说明段也含「设为当前」四个字，textContaining 会误命中）。
+    expect(find.text('设为当前 ›'), findsOneWidget, reason: '动作提示在场');
   });
 
   testWidgets('任务中心：device-not-owned 诊断带「换账号重连」动作',

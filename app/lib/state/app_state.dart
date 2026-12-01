@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -18,10 +19,14 @@ import '../transport/relay_v2.dart';
 import '../transport/z_transport.dart';
 import 'account_store.dart';
 import 'computer_stack.dart';
+import 'desktop_target.dart';
 import 'draft_store.dart';
 import 'device_stack_registry.dart';
+import 'home_live_policy.dart';
 import 'marketing_controller.dart';
 import 'send_queue_store.dart';
+import 'welfare_center_controller.dart';
+import 'welfare_notify_ledger.dart';
 import 'local_cache.dart';
 import 'cache_policy.dart';
 import 'link_phase.dart';
@@ -33,11 +38,16 @@ import 'profile_store.dart';
 import 'task_list.dart';
 import 'ui_prefs.dart';
 import '../core/app_lock.dart';
+import '../core/official_account_quota.dart' show sharedStartPlanDirectClient;
 import '../core/system_inset.dart';
 import '../core/l10n.dart' show L10n, tr;
+import '../core/usage_timezone.dart' show readDeviceTimeZone;
+import '../demo/demo_mode.dart' show demoModeEnabled;
 
 export 'link_phase.dart';
 export 'session_errors.dart';
+export 'desktop_target.dart'
+    show DesktopTarget, DesktopTargetKind, DesktopOverview, DiscoveredDesktop;
 export '../transport/project_tree.dart' show workspaceKeyOf;
 
 /// 连接编排（阶段 2 波次 3a 起多栈并行， 裁决落地）：
@@ -53,13 +63,17 @@ class AppState extends ChangeNotifier {
     LocalCacheStore? cacheStore,
     NotificationService? notifyService,
     NotifyStore? notifyStore,
+    WelfareNotifyStore? welfareNotifyStore,
     AccountStore? accountStore,
+    UiPrefs? uiPrefs,
     this.draftStore,
   }) : store = store ?? ProfileStore(),
        accountStore = accountStore ?? AccountStore(),
+       uiPrefs = uiPrefs ?? UiPrefs(),
        _injectedCache = cacheStore,
        _injectedNotifyService = notifyService,
-       _injectedNotifyStore = notifyStore {
+       _injectedNotifyStore = notifyStore,
+       _injectedWelfareNotifyStore = welfareNotifyStore {
     // 注入的缓存存储立即对公开字段可见（load() 仍是 ??= 语义不变）：
     // 此前注入件要等 load() 才挂到 cacheStore，页面级轻量测试（如关于页
     // 清除缓存）注入后读不到。
@@ -79,16 +93,40 @@ class AppState extends ChangeNotifier {
           if (this.cacheStore != null) this.cacheStore!.removeDevice(sid),
           if (draftStore != null) draftStore!.removeDevice(sid),
           if (sendQueue != null) sendQueue!.removeDevice(sid),
+          this.uiPrefs.clearProjectOrder(sid),
         ]);
+      },
+      onAccountCleared: (accountId) {
+        sharedStartPlanDirectClient.clearCache(accountId);
+        unawaited(this.uiPrefs.removeOfficialQuotaCache(accountId));
       },
     );
     // marketing-claim-review-1：账号集合/当前账号变更（save/setLastUsed/
     // removeAccount）显式通知营销控制器（失效缓存+立即重拉）——此前账号
     // 切换的重拉时机取决于无关的 AppState 通知（审查②）。
     this.accountStore.onChanged = (_) {
+      _accountChangeRevision++;
       marketing?.onAccountChanged();
+      unawaited(syncHomeLiveComputers(forceOverview: true));
       notifyListeners();
     };
+    _lastShowOtherComputers = this.uiPrefs.showOtherComputers;
+    this.uiPrefs.addListener(_onUiPrefsChangedForHomeLive);
+  }
+
+  late bool _lastShowOtherComputers;
+  bool _homeLiveSyncInFlight = false;
+  bool _homeLiveSyncDirty = false;
+  bool _homeLiveForceOverview = false;
+  String? _cachedLastUsedAccountId;
+
+  void _onUiPrefsChangedForHomeLive() {
+    if (_disposed) return;
+    final next = uiPrefs.showOtherComputers;
+    if (next == _lastShowOtherComputers) return;
+    _lastShowOtherComputers = next;
+    unawaited(syncHomeLiveComputers(forceOverview: true));
+    notifyListeners();
   }
 
   late final DeviceStackRegistry _deviceRegistry;
@@ -103,9 +141,15 @@ class AppState extends ChangeNotifier {
   final LocalCacheStore? _injectedCache;
   final NotificationService? _injectedNotifyService;
   final NotifyStore? _injectedNotifyStore;
+  final WelfareNotifyStore? _injectedWelfareNotifyStore;
 
   /// 本地缓存存储（阶段 3：会话行缓存 + 设备级列表/桥缓存）。
   LocalCacheStore? cacheStore;
+
+  /// 福利通知台账与多账号福利中心控制器。
+  WelfareNotifyStore? welfareNotifyStore;
+  WelfareCenterController? welfareCenter;
+  bool pendingOpenWelfare = false;
 
   /// 未发送输入草稿（电脑+账号+工作区+会话隔离）。
   DraftStore? draftStore;
@@ -125,7 +169,15 @@ class AppState extends ChangeNotifier {
   final List<String> log = [];
 
   /// UI 偏好（工具显示开关等，设置页驱动）。
-  final UiPrefs uiPrefs = UiPrefs();
+  final UiPrefs uiPrefs;
+
+  /// 是否抑制版本更新说明弹窗（DemoAppState 覆写为 true，避免无 ZP_DEMO 宏的
+  /// 集成测试如 ios_smoke_test 在升至 1.0.10 后被模态弹层阻塞）。
+  bool get suppressWhatsNew => demoModeEnabled;
+
+  /// 冷启动 `load()` 阶段（任何启动参数注入前）是否实证为全新安装（无电脑无账号
+  /// 且无已读记录），避免 HomeShell 异步竞态或 `account_jwt` 注入导致新装误弹更新说明。
+  bool freshInstallAtLoad = false;
 
   /// 测试自动化入口（app.dart 注入）：读 Android intent extra 的配对参数
   /// （am start --es pairing_url ...），模拟器回归免 UI 输入。生产注入的
@@ -203,6 +255,33 @@ class AppState extends ChangeNotifier {
   Future<void> retryActiveProfileWithNewAccount() =>
       _deviceRegistry.retryActiveProfileWithNewAccount();
 
+  /// 桌面目标解析（2026-11-28 真机事故）：等待桌面期间按机器码查各账号
+  /// 设备清单的结论——电脑端换了账号／同账号换了 SID（已自动接上）／
+  /// 有多个在线连接／不在线。等待横幅与首页缓存条据此说真话。
+  DesktopTarget? get desktopTarget => _deviceRegistry.desktopTarget;
+
+  /// 「换账号重连」：把活跃电脑改指到解析出的目标（另一个账号下的同一
+  /// 台机器）。返回是否已发起改指（结论已过期／非等待态时为 false）。
+  Future<bool> reconnectDesktopToTarget() =>
+      _deviceRegistry.reconnectActiveDesktopToTarget();
+
+  /// 等待桌面时的「刷新」：立即重查这台电脑的下落（不经 8 秒节流）。
+  /// 未配对时刷新工作区只会等 30 秒超时且无任何反馈。
+  Future<DesktopTarget?> recheckDesktopTarget() =>
+      _deviceRegistry.resolveActiveDesktopTarget(force: true);
+
+  /// 「账号与电脑」连线图的概览：各账号设备清单一次取齐后，每台电脑
+  /// 各自的下落（键＝档案 deviceSid）。进页面/点刷新才取，短缓存。
+  Future<DesktopOverview> desktopOverview({bool force = false}) =>
+      _deviceRegistry.desktopOverview(force: force);
+
+  /// 连线图里对某台电脑改绑并连接（另一账号下的同一台机器，或同账号的
+  /// 新身份）。返回是否已发起改指。
+  Future<bool> reconnectComputerToTarget(
+    AccountV2Profile profile,
+    DesktopTarget target,
+  ) => _deviceRegistry.reconnectProfileToTarget(profile, target);
+
   /// 删除账号的完整编排（真机反馈②；2026-11-03 对抗审查
   /// 调序）：**先删凭据再拆栈**——拆栈链上任一步抛异常都不该留下
   /// "账号已不在但凭据还在"的中间态；拆栈内部逐栈 try/catch（单栈
@@ -215,6 +294,9 @@ class AppState extends ChangeNotifier {
     // 改写 lastUsed 前捕获，供拆栈侧判定（详 registry 注释）。
     final lastUsedBefore = await accountStore.lastUsedAccountId;
     await accountStore.removeAccount(accountId);
+    sharedStartPlanDirectClient.clearCache(accountId);
+    unawaited(uiPrefs.removeOfficialQuotaCache(accountId));
+    unawaited(ensureWelfareCenter().onAccountRemoved(accountId));
     try {
       await _deviceRegistry.disposeStacksForAccount(
         accountId,
@@ -227,6 +309,41 @@ class AppState extends ChangeNotifier {
     // 乙：绕过 _onStackChanged 的话常驻通知（审批提醒 FGS）不会
     // 刷新——拆完全部栈后仍显示"已连接 · N 个任务运行中"。补一次。
     _updateForegroundText();
+  }
+
+  /// 账号集合变更递增版本号（save/removeAccount/setLastUsed 递增），
+  /// 供多账号视图感知非活跃账号增删。
+  int _accountChangeRevision = 0;
+  int get accountChangeRevision => _accountChangeRevision;
+
+  /// 当前活跃电脑绑定的账号 id（V2 账号模式）；非 V2/未连接为 null。
+  String? get activeAccountId {
+    final p = activeProfile;
+    return p is AccountV2Profile ? p.accountId : null;
+  }
+
+  /// 查找指定账号下已在线且 bridge 就绪的任意一台电脑连接（只读查询，
+  /// 绝不新建或唤醒后台连接——严守多账号电量红线）。
+  BridgeSession? onlineBridgeForAccount(String accountId) {
+    final trimmed = accountId.trim();
+    if (trimmed.isEmpty) return null;
+    final activeProf = activeProfile;
+    if (activeProf is AccountV2Profile &&
+        activeProf.accountId == trimmed &&
+        bridge != null &&
+        phase == LinkPhase.online) {
+      return bridge;
+    }
+    for (final stack in _stacks.values) {
+      final p = stack.profile;
+      if (p is AccountV2Profile &&
+          p.accountId == trimmed &&
+          stack.bridge != null &&
+          stack.computeStatus() == LinkPhase.online) {
+        return stack.bridge;
+      }
+    }
+    return null;
   }
 
   /// 登录成功后的接回编排（反馈②：删号重登只写凭据不接回=永久
@@ -291,8 +408,9 @@ class AppState extends ChangeNotifier {
     // 分支是死代码，误导读者以为存在"无 sid 但有活跃栈"的状态）。
     if (sid == null) return const [];
     final entries = _active?.sidebarEntries() ?? const [];
+    final version = _active?.projectsVersion ?? 0;
     final order = uiPrefs.projectOrder(sid);
-    final key = _sidebarSignature(sid, entries, order);
+    final key = _sidebarSignature(sid, version, entries, order);
     final cached = _sidebarProjectsCache;
     if (cached != null && key == _sidebarProjectsCacheKey) return cached;
     final next = applyProjectOrder(entries, order);
@@ -301,12 +419,67 @@ class AppState extends ChangeNotifier {
     return next;
   }
 
+  /// 指定电脑的排序后侧栏项目列表（新建任务弹层切换在线电脑时读取）。
+  List<Map<String, dynamic>> sidebarProjectsFor(String deviceSid) {
+    if (deviceSid == _activeSid) return sidebarProjects;
+    final stack = stackOf(deviceSid);
+    if (stack == null) return const [];
+    return applyProjectOrder(
+      stack.sidebarEntries(),
+      uiPrefs.projectOrder(deviceSid),
+    );
+  }
+
+  /// 按 SID 获取当前连接栈（仅读取已创建栈，离线未连为 null）。
+  ComputerStack? stackOf(String deviceSid) => _deviceRegistry.stackOf(deviceSid);
+
+  /// 首页「显示同账号其他在线电脑」＋连线图多线同亮的权威电脑 SID 集合。
+  Set<String> get homeLiveActiveComputerSids => computeHomeLiveActiveSids(
+    showOtherComputers: uiPrefs.showOtherComputers,
+    profiles: profiles,
+    activeProfile: activeProfile,
+    phaseOf: statusOf,
+    activeAccountId: _cachedLastUsedAccountId,
+    preferredSids: _deviceRegistry.homeLiveSids,
+  );
+
+  /// 首页与新建弹层消费的当前在线可操作电脑档案列表（当前主电脑恒首）。
+  List<DeviceProfile> get homeLiveOnlineProfiles {
+    final live = homeLiveActiveComputerSids;
+    final active = activeProfile;
+    if (active == null) return const [];
+    return [
+      active,
+      for (final p in profiles)
+        if (p.deviceSid != active.deviceSid && live.contains(p.deviceSid)) p,
+    ];
+  }
+
+  /// 首页正在实时聚合展示的连接栈列表（当前主栈恒首）。
+  List<ComputerStack> get homeLiveStacks {
+    final live = homeLiveActiveComputerSids;
+    final out = <ComputerStack>[];
+    final active = _active;
+    if (active != null) out.add(active);
+    for (final sid in live) {
+      if (sid == _activeSid) continue;
+      final stack = _deviceRegistry.stackOf(sid);
+      if (stack != null && !stack.disposed && !stack.suspended) {
+        out.add(stack);
+      }
+    }
+    return out;
+  }
+
   static String _sidebarSignature(
     String sid,
+    int projectsVersion,
     List<Map<String, dynamic>> entries,
     List<String>? order,
   ) {
     final buf = StringBuffer(sid)
+      ..write('@')
+      ..write(projectsVersion)
       ..write('#')
       ..write(entries.length);
     for (final e in entries) {
@@ -327,11 +500,33 @@ class AppState extends ChangeNotifier {
     return buf.toString();
   }
 
+  /// 活跃电脑是否设置了手机本机自定义项目顺序（false=默认跟随桌面顺序）。
+  bool get hasCustomProjectOrder {
+    final sid = _activeSid;
+    if (sid == null) return false;
+    final order = uiPrefs.projectOrder(sid);
+    return order != null && order.isNotEmpty;
+  }
+
   /// 写入活跃电脑的项目顺序（真实项目 id 序；「任务」伪项目恒在尾）。
   Future<void> setProjectOrder(List<String> ids) async {
     final sid = _activeSid;
     if (sid == null) return;
-    await uiPrefs.setProjectOrder(sid, ids);
+    final ok = await uiPrefs.setProjectOrder(sid, ids);
+    if (!ok) {
+      throw StateError('加密存储写入失败，请重试');
+    }
+    notifyListeners();
+  }
+
+  /// 清除活跃电脑的本机自定义项目顺序，恢复跟随桌面端侧栏顺序。
+  Future<void> clearProjectOrder() async {
+    final sid = _activeSid;
+    if (sid == null) return;
+    final ok = await uiPrefs.clearProjectOrder(sid);
+    if (!ok) {
+      throw StateError('加密存储写入失败，请重试');
+    }
     notifyListeners();
   }
 
@@ -490,6 +685,9 @@ class AppState extends ChangeNotifier {
 
   void _onStackChanged() {
     if (_disposed) return;
+    // 桌面目标解析：活跃栈进出等待桌面态的汇合点（排/撤主动探测）。
+    _deviceRegistry.onActiveStackChanged();
+    _deviceRegistry.handleInactiveHomeLiveStateChanges();
     // 活跃栈变化驱动全局状态；后台栈变化也要通知（档案面板状态点）。
     final active = _active;
     if (active != null) {
@@ -546,11 +744,17 @@ class AppState extends ChangeNotifier {
     // 通知点击回调不依赖台账：存储降级环境（store
     // 创建失败）下 onTap 也要挂上——否则该次会话所有通知点击（含冷启
     // 动点击直达）失效，只剩无导航的通知。
-    notifyService!.onTap = (payload) => openTaskFromNotification(
-          payload.deviceSid,
-          payload.taskId,
-          atMs: payload.atMs,
-        );
+    notifyService!.onTap = (payload) {
+      if (payload.isWelfare) {
+        openWelfareFromNotification();
+        return;
+      }
+      openTaskFromNotification(
+        payload.deviceSid,
+        payload.taskId,
+        atMs: payload.atMs,
+      );
+    };
     _syncApprovalActionPoll();
     // 冷启动点击路由推迟（状态层批）：此处 profiles 尚未加载，
     // profileOf 恒空——此前直接走打开链既不会激活目标电脑（多电脑场景
@@ -623,6 +827,32 @@ class AppState extends ChangeNotifier {
     };
     // 原此处调用空实现钩子 _fgRequestRestart（"保留
     // 给未来文本语义变化"）——静音集合走 update 通道即可，钩子删除。
+  }
+
+  /// 福利通知点击直达：设置挂起位由 HomeShell 推入「福利中心」。
+  void openWelfareFromNotification() {
+    pendingOpenWelfare = true;
+    notifyListeners();
+  }
+
+  /// 「官方福利提醒」开关切换（关闭即清理在栏福利通知）。
+  Future<void> setNotifyWelfare(bool enabled) async {
+    if (enabled) {
+      final service = notifyService;
+      if (service != null) {
+        final granted = await service.ensurePermission();
+        if (!granted) {
+          alertsError = '系统通知权限未开启，官方福利提醒可能无法展示；请在系统设置中允许通知';
+          _log('[notify] welfare notify permission not granted');
+          notifyListeners();
+        } else {
+          alertsError = null;
+        }
+      }
+    } else {
+      unawaited(notifyService?.cancelWelfare());
+    }
+    await uiPrefs.setNotifyWelfare(enabled);
   }
 
   /// 通知点击直达：激活对应电脑 + 打开该任务会话（TaskCenterPage 消费
@@ -998,10 +1228,12 @@ class AppState extends ChangeNotifier {
         }
       }
     }
+    var profilesReadOk = false;
     try {
       final r = await store.listProfilesDetailed();
       profiles = r.profiles;
       corruptedProfiles = r.skipped;
+      profilesReadOk = true;
     } catch (e) {
       _log('profile store read failed: $e');
       profiles = const [];
@@ -1010,8 +1242,12 @@ class AppState extends ChangeNotifier {
     // 多账号迁移（2026-10-25，multi-account-plan）：存量 V2 档案无
     // accountId——恰有一个账号时全部绑到它（旧模型只有全局单账号，历史
     // 档案必属该账号）。多账号/零账号时留空=连接退最近使用。
+    var accountsReadOk = false;
+    var hasAccountsAtLoad = false;
     try {
       final accounts = await accountStore.listAccounts();
+      accountsReadOk = true;
+      hasAccountsAtLoad = accounts.isNotEmpty;
       if (accounts.length == 1) {
         final sole = accounts.first.id;
         var changed = false;
@@ -1030,14 +1266,24 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       _log('account bind migration failed (contained): $e');
     }
+    // 在任何测试缝（seedJwt/testUrl）或交互配对之前判定是否全新安装：
+    // 仅当档案与账号均读取成功且皆空、无已读版本记录时认定全新安装。
+    freshInstallAtLoad =
+        profilesReadOk &&
+        accountsReadOk &&
+        profiles.isEmpty &&
+        !hasAccountsAtLoad &&
+        uiPrefs.lastSeenWhatsNewVersion == null;
     loaded = true;
     // 官方福利领取（marketing-claim-1）：控制器在 loaded 后立即创建并
     // 首拉（marketing-claim-review-1 前移——原挂在 load() 末尾，test
     // pairing 早退路径会整个跳过致本进程无卡；首拉此刻读账号，后续
     // seam 注入的账号经卡片挂载 ensurePulled 自然覆盖）。失败静默
     // （增益面）；每账号每会话闸+失败退避在控制器内。
+    await _initWelfare();
     marketing ??= _createMarketingController();
     unawaited(marketing!.pull());
+    unawaited(ensureWelfareCenter().checkAllAccountsForNotification());
     // 自动化配对（intent extra 优先于档案恢复）
     final launchArgs = await testLaunchArgsReader?.call();
     _consumeShortcutFromLaunch(launchArgs);
@@ -1098,18 +1344,98 @@ class AppState extends ChangeNotifier {
     await _flushPendingLaunch();
   }
 
+  /// 福利卡归属账号的显示名（activeAccountLabel 同口径：备注名优先，未设
+  /// 置回退短码）；账号已不在手机里＝null（卡面不显示归属行）。
+  Future<String?> _marketingAccountLabel(String accountId) async {
+    final accounts = await accountStore.listAccounts();
+    final match = accounts.where((a) => a.id == accountId).firstOrNull;
+    return match?.displayName;
+  }
+
   /// 营销控制器依赖注入（marketing-claim-1）：版本号读原生通道并进程级
   /// 缓存（marketing-claim-review-1：每次建客户端不再走一遍通道），读
-  /// 失败报 0.0.0——服务端仅用作分析/投放门槛，不参与鉴权。
+  /// 失败报 0.0.0——只用于领取请求的 User-Agent，不参与鉴权。
   MarketingController _createMarketingController() => MarketingController(
     accountIdProvider: () => accountStore.lastUsedAccountId,
+    // 卡面归属账号行：与顶栏账号标签同口径（备注名优先）。
+    accountLabelProvider: _marketingAccountLabel,
     jwtProvider: (id) => accountStore.readJwtFor(id),
     deviceMidProvider: uiPrefs.ensureDeviceMid,
     localeProvider: () => L10n.resolvedLocale,
     appVersionProvider: _readAppVersionNameOrDefault,
     platformProvider: companionPlatformName,
     originProvider: relayV2DefaultOrigin,
+    // 领取请求来源头的设备事实（marketing-native-claim-1）：系统
+    // 版本串=`<系统名> <系统版本>`（与真机验证成功的形态一致），时区读
+    // 原生 IANA id；读不到各自回 unknown，不阻断领取。
+    osNameProvider: _operatingSystemName,
+    osVersionProvider: () async {
+      try {
+        return Platform.operatingSystemVersion;
+      } catch (_) {
+        return 'unknown';
+      }
+    },
+    clientTimezoneProvider: () async => await readDeviceTimeZone() ?? 'unknown',
+    onClaimed: (accId, cmpId) =>
+        unawaited(ensureWelfareCenter().syncExternalClaim(accId, cmpId)),
+    onDismissed: (accId, cmpId) =>
+        unawaited(ensureWelfareCenter().syncExternalDismiss(accId, cmpId)),
+    onUndoDismissed: (accId, cmpId) =>
+        ensureWelfareCenter().syncExternalUndoDismiss(accId, cmpId),
   );
+
+  Future<void> _initWelfare() async {
+    if (welfareNotifyStore != null) return;
+    final injected = _injectedWelfareNotifyStore;
+    if (injected != null) {
+      welfareNotifyStore = injected;
+    } else if (!(kDebugMode && _injectedNotifyStore != null)) {
+      try {
+        welfareNotifyStore = await WelfareNotifyStore.createDefault();
+      } catch (e) {
+        _log('welfare notify store unavailable (contained): $e');
+      }
+    }
+    await welfareNotifyStore?.load();
+  }
+
+  /// 获取或懒建多账号福利中心控制器（供设置「福利中心」与后台回前台检查复用）。
+  WelfareCenterController ensureWelfareCenter() =>
+      welfareCenter ??= WelfareCenterController(
+        accountStore: accountStore,
+        notifyStore: welfareNotifyStore,
+        originProvider: relayV2DefaultOrigin,
+        deviceMidProvider: uiPrefs.ensureDeviceMid,
+        localeProvider: () => L10n.resolvedLocale,
+        appVersionProvider: _readAppVersionNameOrDefault,
+        platformProvider: companionPlatformName,
+        osNameProvider: _operatingSystemName,
+        osVersionProvider: () async {
+          try {
+            return Platform.operatingSystemVersion;
+          } catch (_) {
+            return 'unknown';
+          }
+        },
+        clientTimezoneProvider: () async =>
+            await readDeviceTimeZone() ?? 'unknown',
+        notifyServiceProvider: () => notifyService,
+        notifyLedgerStoreProvider: () => notifyStore,
+        notifyEnabledProvider: () => uiPrefs.notifyWelfare,
+        onExternalClaimed: (accId, cmpId) =>
+            marketing?.markClaimedExternally(accId, cmpId),
+        onExternalDismissed: (accId, cmpId) =>
+            marketing?.markDismissedExternally(accId, cmpId),
+      );
+
+  String _operatingSystemName() {
+    try {
+      return Platform.operatingSystem;
+    } catch (_) {
+      return 'unknown';
+    }
+  }
 
   String? _cachedAppVersionName;
 
@@ -1134,6 +1460,10 @@ class AppState extends ChangeNotifier {
     final payload = _pendingLaunchPayload;
     _pendingLaunchPayload = null;
     if (payload == null) return;
+    if (payload.isWelfare) {
+      openWelfareFromNotification();
+      return;
+    }
     final profile = profileOf(payload.deviceSid);
     if (profile != null &&
         !profile.invalid &&
@@ -1185,6 +1515,97 @@ class AppState extends ChangeNotifier {
   Future<void> activate(DeviceProfile profile) async {
     await _deviceRegistry.activate(profile);
     refreshActiveAccountLabel();
+    if (!_disposed && !_appInBackground && uiPrefs.showOtherComputers) {
+      unawaited(syncHomeLiveComputers());
+    }
+  }
+
+  Future<String?> _safeLastUsedAccountId() async {
+    try {
+      return await accountStore.lastUsedAccountId;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 按当前开关、活跃账号与设备概览同步首页同账号在线副电脑连接（幂等、防重入）：
+  /// - 开关关／在后台 → 挂起非活跃副栈；
+  /// - 开关开 → 查云端设备清单，仅对同账号明确 `online` 的档案建连（总上限 3）。
+  Future<void> syncHomeLiveComputers({bool forceOverview = false}) async {
+    if (_disposed) return;
+    if (_homeLiveSyncInFlight) {
+      _homeLiveSyncDirty = true;
+      if (forceOverview) _homeLiveForceOverview = true;
+      return;
+    }
+    _homeLiveSyncInFlight = true;
+    var wantForce = forceOverview;
+    try {
+      while (!_disposed) {
+        _homeLiveSyncDirty = false;
+        _homeLiveForceOverview = false;
+        await _syncHomeLiveOnce(forceOverview: wantForce);
+        if (!_homeLiveSyncDirty || _disposed) break;
+        wantForce = _homeLiveForceOverview;
+      }
+    } finally {
+      _homeLiveSyncInFlight = false;
+    }
+  }
+
+  Future<void> _syncHomeLiveOnce({required bool forceOverview}) async {
+    if (_disposed) return;
+    _cachedLastUsedAccountId = await _safeLastUsedAccountId();
+    if (profiles.isEmpty) {
+      await _reloadProfiles();
+      if (_disposed) return;
+    }
+    if (!uiPrefs.showOtherComputers || _appInBackground) {
+      await _deviceRegistry.suspendAllHomeLiveStacks();
+      if (!_disposed) notifyListeners();
+      return;
+    }
+    final activeNow = activeProfile;
+    final accountNow =
+        (activeNow is AccountV2Profile ? activeNow.accountId : null) ??
+        _cachedLastUsedAccountId;
+    if (activeNow == null || accountNow == null || accountNow.isEmpty) {
+      await _deviceRegistry.suspendAllHomeLiveStacks();
+      return;
+    }
+    DesktopOverview? overview;
+    try {
+      overview = await desktopOverview(force: forceOverview);
+    } catch (e) {
+      _log('[home-live] overview fetch failed (contained): $e');
+    }
+    if (_disposed || !uiPrefs.showOtherComputers || _appInBackground) {
+      return;
+    }
+    final latestActive = activeProfile;
+    final latestSid = latestActive?.deviceSid;
+    final latestAccount =
+        (latestActive is AccountV2Profile ? latestActive.accountId : null) ??
+        _cachedLastUsedAccountId;
+    final selected = selectHomeLiveSecondaryProfiles(
+      profiles: profiles,
+      activeSid: latestSid,
+      activeAccountId: latestAccount,
+      overview: overview,
+      phaseOf: statusOf,
+      preferredSids: _deviceRegistry.homeLiveSids,
+    );
+    final selectedSids = selected.map((p) => p.deviceSid).toSet();
+    for (final sid in _deviceRegistry.homeLiveSids) {
+      if (!selectedSids.contains(sid)) {
+        await _deviceRegistry.suspendHomeLiveStack(sid);
+      }
+    }
+    for (final profile in selected) {
+      if (_disposed || !uiPrefs.showOtherComputers || _appInBackground) break;
+      await _deviceRegistry.connectHomeLiveStack(profile);
+    }
+    if (!_disposed) notifyListeners();
   }
 
   /// 测试缝：直驱失败处理（多账号收窄红绿——绕开真实栈连接时序）。
@@ -1303,8 +1724,12 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  Future<void> refreshWorkspaces() async =>
-      unawaited(_active?.refreshWorkspaces());
+  Future<void> refreshWorkspaces() async {
+    unawaited(_active?.refreshWorkspaces());
+    if (uiPrefs.showOtherComputers && !_appInBackground) {
+      unawaited(syncHomeLiveComputers(forceOverview: true));
+    }
+  }
 
   // ------------------------------------------------- 任务管理（波次 3a）
 
@@ -1560,6 +1985,139 @@ class AppState extends ChangeNotifier {
     final conv = _conv;
     if (conv == null) throw StateError('no active computer');
     return conv.stopSubagent(sessionId, taskId, executionId);
+  }
+
+  /// 枚举当前工作区/全局的已保存工作流（官方 listSavedWorkflows）。
+  Future<dynamic> listSavedWorkflows({String scope = 'project'}) async {
+    final conv = _conv;
+    if (conv == null) throw StateError('no active computer');
+    return conv.listSavedWorkflows(scope: scope);
+  }
+
+  bool _launchingSavedWorkflow = false;
+
+  /// 一键启动已保存工作流（官方 useSavedWorkflowLauncher.ts 编排镜像）：
+  /// 在当前活跃工作区新建空会话 → 发送 startSavedWorkflow → accepted/duplicate
+  /// 返回新会话与 runId；被拒或抛错时立即 deleteSession 回收空会话，绝不遗留空卡。
+  Future<
+    ({
+      bool ok,
+      String? sessionId,
+      String? runId,
+      String? errorCode,
+      String? errorMessage,
+    })
+  >
+  launchSavedWorkflow({
+    required String name,
+    required String scope,
+    Map<String, dynamic> args = const {},
+  }) async {
+    if (_launchingSavedWorkflow) {
+      return (
+        ok: false,
+        sessionId: null,
+        runId: null,
+        errorCode: 'launch_in_flight',
+        errorMessage: null,
+      );
+    }
+    final stack = _active;
+    final conv = _conv;
+    final ws = stack?.activeWorkspace;
+    if (stack == null || conv == null || ws == null) {
+      return (
+        ok: false,
+        sessionId: null,
+        runId: null,
+        errorCode: 'no_active_workspace',
+        errorMessage: null,
+      );
+    }
+    final workspaceId = workspaceKeyOf(ws);
+    if (workspaceId == null || workspaceId.isEmpty) {
+      return (
+        ok: false,
+        sessionId: null,
+        runId: null,
+        errorCode: 'no_active_workspace',
+        errorMessage: null,
+      );
+    }
+    // 对齐 ComputerStack.createSession 的 projectId 归属不变量：仅当桥本身
+    // 带 projectIntent 或工作区路径直配某项目根时才携带 projectId，避免传
+    // activeProjectId 撞 project.cwd-not-in-roots。
+    final activeBridge = stack.bridge;
+    final resolvedProjectId = activeBridge?.taskIntent != null
+        ? createSessionProjectId(activeBridge?.projectIntent)
+        : createSessionProjectId(activeBridge?.projectIntent) ??
+              rootMatchedProjectId(workspaceId, stack.projects);
+
+    _launchingSavedWorkflow = true;
+    String? createdSessionId;
+    Future<void> recycleSession(String sid) async {
+      final liveConv = stack.conversation ?? conv;
+      try {
+        await liveConv.deleteSessionCommand(sid);
+        stack.reloadTaskIndex();
+      } catch (e) {
+        _log('[saved-workflow] recycle empty session failed ($sid): $e');
+      }
+    }
+
+    try {
+      createdSessionId = await conv.createSession(
+        workspaceId,
+        projectId: resolvedProjectId,
+      );
+      final ack = await conv.startSavedWorkflow(
+        createdSessionId,
+        name: name,
+        scope: scope,
+        args: args,
+      );
+      final map = ack is Map ? ack.cast<String, dynamic>() : null;
+      final status = map?['status'];
+      final result = map?['result'];
+      final acceptedResult =
+          (status == 'accepted' || status == 'duplicate') &&
+          result is Map &&
+          result['type'] == 'startSavedWorkflow';
+      if (acceptedResult) {
+        final runId = '${result['runId'] ?? ''}'.trim();
+        stack.reloadTaskIndex();
+        return (
+          ok: true,
+          sessionId: createdSessionId,
+          runId: runId.isEmpty ? null : runId,
+          errorCode: null,
+          errorMessage: null,
+        );
+      }
+      await recycleSession(createdSessionId);
+      return (
+        ok: false,
+        sessionId: null,
+        runId: null,
+        errorCode: '${map?['reasonCode'] ?? status ?? 'generic'}',
+        errorMessage: map?['message'] is String
+            ? map!['message'] as String
+            : null,
+      );
+    } catch (e) {
+      if (createdSessionId != null) {
+        await recycleSession(createdSessionId);
+      }
+      return (
+        ok: false,
+        sessionId: null,
+        runId: null,
+        errorCode: 'exception',
+        errorMessage: '$e',
+      );
+    } finally {
+      _launchingSavedWorkflow = false;
+    }
   }
 
   /// 批C（workflow-control-1）：恢复被打断的工作流 run（详见 transport
@@ -2087,6 +2645,12 @@ class AppState extends ChangeNotifier {
   /// 退后台默认 90s 断连（拍板区间 1-2 分钟取中）；"审批提醒"开
   /// （前台服务）则后台常连不断。回前台 ≤5s 恢复（验收线）。
   static const backgroundDisconnectDelay = Duration(seconds: 90);
+
+  /// 测试缝：覆盖退后台 90s 断连窗口时长（生产恒 null 走 90s）。
+  @visibleForTesting
+  Duration? debugBackgroundDisconnectDelay;
+  Duration get _effectiveBgDisconnectDelay =>
+      debugBackgroundDisconnectDelay ?? backgroundDisconnectDelay;
   Timer? _bgDisconnectTimer;
   bool _suspendedAll = false;
   bool get suspendedAll => _suspendedAll;
@@ -2218,19 +2782,31 @@ class AppState extends ChangeNotifier {
       }
       return;
     }
+    for (final entry in _stacks.entries) {
+      if (entry.key != _activeSid &&
+          _deviceRegistry.homeLiveSids.contains(entry.key)) {
+        unawaited(
+          entry.value
+              .pauseTasksIndexForBackground()
+              .then((_) {}, onError: (Object _) {}),
+        );
+      }
+    }
     _bgDisconnectTimer?.cancel();
     _bgDisconnectPendingSince = debugLifecycleClock();
     final gen = _lifecycleGen;
-    _bgDisconnectTimer = Timer(backgroundDisconnectDelay, () {
+    final delay = _effectiveBgDisconnectDelay;
+    _bgDisconnectTimer = Timer(delay, () {
       if (_disposed || _lifecycleGen != gen) return;
       _bgDisconnectPendingSince = null; // 已按期触发（未冻结）
       _suspendedAll = true;
       _log(
         '[lifecycle] background disconnect after '
-        '${backgroundDisconnectDelay.inSeconds}s',
+        '${delay.inSeconds}s',
       );
       unawaited(() async {
         await notifyCoordinator?.onSuspended();
+        await _deviceRegistry.suspendAllHomeLiveStacks();
         for (final stack in _stacks.values.toList()) {
           if (_disposed || _lifecycleGen != gen) return;
           // 逐栈容错（状态层批）：单栈 suspend 抛出不阻断其余栈断开。
@@ -2266,7 +2842,7 @@ class AppState extends ChangeNotifier {
     if (frozenPendingSince != null &&
         debugLifecycleClock()
                 .difference(frozenPendingSince)
-                .compareTo(backgroundDisconnectDelay) >=
+                .compareTo(_effectiveBgDisconnectDelay) >=
             0) {
       _suspendedAll = true;
       unawaited(notifyCoordinator?.onSuspended() ?? Future<void>.value());
@@ -2295,14 +2871,15 @@ class AppState extends ChangeNotifier {
     }
     // 1.0.1 真机验收：tasks-index 重订阅（增量补齐后台期间变化）。
     if (_conversationsParked) {
-      final active = _active;
-      if (active != null) {
-        unawaited(
-          active.resumeTasksIndexFromBackground().then(
-            (_) {},
-            onError: (Object _) {},
-          ),
-        );
+      for (final stack in _stacks.values) {
+        if (!stack.disposed && !stack.suspended) {
+          unawaited(
+            stack.resumeTasksIndexFromBackground().then(
+              (_) {},
+              onError: (Object _) {},
+            ),
+          );
+        }
       }
     }
     // 优化批 #16：驻留恢复——仅当前打开的会话（页面持有的订阅引用经
@@ -2318,17 +2895,25 @@ class AppState extends ChangeNotifier {
         );
       }
     }
+    // 回前台冷却式全账号只读福利检查（≥30min 才实际发请求，零常驻耗电）。
+    // 须在 !_suspendedAll 早退分支之前：开启「审批提醒」常连时 _suspendedAll 恒假。
+    if (loaded) {
+      unawaited(ensureWelfareCenter().checkAllAccountsForNotification());
+    }
     if (!_suspendedAll) {
       poke();
       notifyCoordinator?.onResumed();
+      if (uiPrefs.showOtherComputers) {
+        unawaited(syncHomeLiveComputers(forceOverview: true));
+      }
       return;
     }
     _suspendedAll = false;
     _log('[lifecycle] foreground reconnect begin');
     final stopwatch = Stopwatch()..start();
-    // 活跃栈立即恢复；其余栈保持悬挂（activate 切换时再连——省电），
-    // 但对账水位全栈保留：非活跃栈重连（activate）时 si 重放自然对账
-    // （发现4：限制在活跃栈=断连窗口内其他电脑的事件全丢）。
+    // 活跃栈立即恢复；非活跃副栈不盲目 pokeOrResume（防止对后台期已
+    // 关机的电脑发起重连风暴），由下方 syncHomeLiveComputers 查概览后
+    // 仅重连真正仍在线的电脑。
     final active = _active;
     if (active != null) {
       // （2026-10-26 断线批）：统一走 pokeOrResume——resume 可能落在
@@ -2348,6 +2933,9 @@ class AppState extends ChangeNotifier {
               _log('resume error (contained): $e');
             }),
       );
+    }
+    if (uiPrefs.showOtherComputers) {
+      unawaited(syncHomeLiveComputers(forceOverview: true));
     } else {
       poke();
     }
@@ -2515,6 +3103,7 @@ class AppState extends ChangeNotifier {
     _bgOfflineWatchers.clear();
     _bgReconcileCandidates.clear();
     uiPrefs.removeListener(_syncNotifyPrefs);
+    uiPrefs.removeListener(_onUiPrefsChangedForHomeLive);
     // 电量日志收尾（状态层批）：此前 dispose 不停 journal——定时器与
     // WidgetsBinding 观察者跨 dispose 生命周期残留（测试/热重载泄漏）。
     batteryJournal?.stop();
@@ -2531,6 +3120,9 @@ class AppState extends ChangeNotifier {
     unawaited(sendQueue?.close());
     unawaited(_fgStop());
     unawaited(notifyStore?.flush());
+    unawaited(welfareNotifyStore?.close());
+    welfareCenter?.dispose();
+    welfareCenter = null;
     super.dispose();
   }
 }

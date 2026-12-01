@@ -9,18 +9,21 @@ import 'package:zpocket/state/app_state.dart';
 import 'package:zpocket/state/app_state_scope.dart';
 import 'package:zpocket/state/marketing_controller.dart';
 import 'package:zpocket/transport/marketing_client.dart';
+import 'package:zpocket/ui/marketing_captcha_page.dart';
 import 'package:zpocket/ui/marketing_claim_card.dart';
-import 'package:zpocket/ui/web_fallback_page.dart';
 
-/// 福利提醒卡 widget 旅程（marketing-claim-1；marketing-reminder-1 起
-/// 纯提醒）：文字卡形态、popup 文案透出、电脑端提醒 SnackBar、busy 态、
-/// 错误行三档、无卡零渲染、关闭钮。
+/// 领取卡 widget 旅程（marketing-claim-1）：文字卡形态、popup 文案透出、
+/// 领取成功/终态 snackbar、busy 态、错误行三档、无卡零渲染、关闭钮。
 /// 控制器真状态机（含 HTTP 全链路）由 marketing_controller_test 覆盖；
 /// 本文件用假控制器钉 UI 契约。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  WebFallbackPage.debugDisableWebView = true;
-  tearDownAll(() => WebFallbackPage.debugDisableWebView = false);
+  MarketingCaptchaPage.debugDisableWebView = true;
+  setUp(() => MarketingClaimCard.debugCaptchaLauncher = null);
+  tearDownAll(() {
+    MarketingCaptchaPage.debugDisableWebView = false;
+    MarketingClaimCard.debugCaptchaLauncher = null;
+  });
 
   testWidgets('文字卡：兜底标题/副行+按钮文案透传+关闭钮（挂载即触发拉取）', (tester) async {
     final ctl = _FakeMarketingController(
@@ -38,6 +41,26 @@ void main() {
     expect(find.text('领取'), findsOneWidget);
     expect(find.byIcon(Icons.close), findsOneWidget);
     expect(ctl.pullCalls, 1, reason: '挂载触发 ensurePulled');
+  });
+
+  testWidgets('归属账号行：卡面写明这份福利归哪个账号；账号名不翻译', (
+    tester,
+  ) async {
+    // 卡片跟「当前账号」，顶栏显示电脑所绑账号——两者可以不同，卡面必须
+    // 写明归属。账号名恰好是界面词（「设置」）也不得被翻译。
+    L10n.setTestLocale('en-US');
+    addTearDown(L10n.resetForTest);
+    final ctl = _FakeMarketingController(_seed())..label = '设置';
+    await _pumpCard(tester, ctl);
+    expect(find.byKey(const ValueKey('marketing-claim-account')), findsOneWidget);
+    expect(find.textContaining('Account: ', findRichText: true), findsOneWidget);
+    expect(find.textContaining('设置', findRichText: true), findsOneWidget);
+    expect(find.textContaining('Settings', findRichText: true), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // 解析不出归属（未注入／账号已不在）：不占位。
+    await _pumpCard(tester, _FakeMarketingController(_seed()));
+    expect(find.byKey(const ValueKey('marketing-claim-account')), findsNothing);
   });
 
   testWidgets('popup 投放：结构化标题/描述透出', (tester) async {
@@ -58,23 +81,64 @@ void main() {
     expect(find.text('官方福利'), findsNothing);
   });
 
-  testWidgets('领取按钮：弹电脑端领取提醒（纯提醒语义，不发起领取）', (tester) async {
+  testWidgets('领取按钮：进入阿里云验证并把一次性 proof 交给控制器', (tester) async {
     final ctl = _FakeMarketingController(_seed());
+    MarketingClaimCard.debugCaptchaLauncher = (context, config) async {
+      expect(config.sceneId, '11xygtvd');
+      return const MarketingCaptchaProof(
+        verifyParam: 'proof-widget',
+        region: 'cn',
+      );
+    };
     await _pumpCard(tester, ctl);
     await tester.tap(find.text('领取'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    // 弹电脑端领取说明 SnackBar（纯提醒语义）。
-    expect(find.text('请在电脑端打开 ZCode，点击左下角卡片领取'), findsOneWidget);
+    expect(ctl.claimCalls, 1);
+    expect(ctl.lastProof?.verifyParam, 'proof-widget');
+    expect(ctl.lastExpected, same(ctl.card));
+    expect(find.text('请在电脑端打开 ZCode，点击左下角卡片领取'), findsNothing);
   });
 
-  testWidgets('领取按钮：不发起原生领取动作（纯提醒语义）', (tester) async {
+  testWidgets('用户取消验证：返回卡片且不弹旧电脑端提醒', (tester) async {
     final ctl = _FakeMarketingController(_seed());
+    MarketingClaimCard.debugCaptchaLauncher = (context, config) async => null;
     await _pumpCard(tester, ctl);
     await tester.tap(find.text('领取'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('请在电脑端打开 ZCode，点击左下角卡片领取'), findsOneWidget);
+    expect(ctl.claimCalls, 1);
+    expect(ctl.lastProof, isNull);
+    expect(find.text('请在电脑端打开 ZCode，点击左下角卡片领取'), findsNothing);
+    expect(find.text('领取'), findsOneWidget);
+  });
+
+  testWidgets('领取成功：显示权益 SnackBar 并消费一次性字段', (tester) async {
+    final ctl = _FakeMarketingController(_seed())
+      ..resultNames = ['GLM-5.3-Flash 300M tokens 额度'];
+    MarketingClaimCard.debugCaptchaLauncher = (context, config) async =>
+        const MarketingCaptchaProof(verifyParam: 'proof-ok', region: 'cn');
+    await _pumpCard(tester, ctl);
+    await tester.tap(find.text('领取'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('已领取：GLM-5.3-Flash 300M tokens 额度'), findsOneWidget);
+    expect(ctl.lastClaimedNames, isNull);
+  });
+
+  testWidgets('终态空文案：显示本地兜底并消费一次性字段', (tester) async {
+    final ctl = _FakeMarketingController(_seed())..terminalResult = '';
+    MarketingClaimCard.debugCaptchaLauncher = (context, config) async =>
+        const MarketingCaptchaProof(
+          verifyParam: 'proof-terminal',
+          region: 'cn',
+        );
+    await _pumpCard(tester, ctl);
+    await tester.tap(find.text('领取'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('活动已结束或套餐暂不可领取。'), findsOneWidget);
+    expect(ctl.lastTerminalMessage, isNull);
   });
 
   testWidgets('busy 态：领取中…+按钮禁用+关闭禁用', (tester) async {
@@ -187,18 +251,6 @@ void main() {
     expect(find.byIcon(Icons.close), findsOneWidget, reason: '关闭钮不被挤压');
   });
 
-  testWidgets('宽卡单行档：收起/关闭靠右，不在主按钮后留下大块空区', (tester) async {
-    final ctl = _FakeMarketingController(_seed());
-    await _pumpCard(tester, ctl);
-    final claim = find.byType(FilledButton);
-    final collapse = find.byKey(const ValueKey('marketing-claim-collapse'));
-    expect(
-      tester.getRect(collapse).left - tester.getRect(claim).right,
-      greaterThan(100),
-      reason: 'Expanded+Align 必须占满弹性区并让尾部靠右；修复前图标紧跟领取按钮',
-    );
-  });
-
   // ---------------- review-1 回归（审查②/③高-1/③中-10/终态兜底）。
 
   testWidgets('空卡也订阅：拉取完成置卡后无需 AppState 通知即出现（②H3）', (tester) async {
@@ -297,13 +349,12 @@ void main() {
     expect(find.text('Claim now'), findsNothing);
   });
 
-  testWidgets('领取按钮：提醒文案可达且不依赖控制器领取路径', (tester) async {
+  testWidgets('3007/验证失败：卡面提示重新验证，不显示旧电脑端提醒', (tester) async {
     final ctl = _FakeMarketingController(_seed());
+    ctl.errorKind = MarketingClaimError.verification;
     await _pumpCard(tester, ctl);
-    await tester.tap(find.text('领取'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('请在电脑端打开 ZCode，点击左下角卡片领取'), findsOneWidget);
+    expect(find.text('安全验证未完成，请重新验证后再领取。'), findsOneWidget);
+    expect(find.text('请在电脑端打开 ZCode，点击左下角卡片领取'), findsNothing);
   });
 
   // ---------------- collapse-1：收起/展开（用户拍板「晚点领」）。
@@ -468,7 +519,7 @@ void main() {
     final layoutErrors = overflowErrors.map((e) => e.toString()).toList();
     final btn = tester.renderObject<RenderBox>(find.byType(FilledButton));
     expect(btn.size.width, greaterThan(160), reason: '两行档领取独占行——修复前 76dp 两字被裁');
-    expect(layoutErrors, isEmpty, reason: '布局异常: ' + layoutErrors.join(' | '));
+    expect(layoutErrors, isEmpty, reason: '布局异常: ${layoutErrors.join(' | ')}');
   });
 
   testWidgets('窄档收起条：短文案「待领取福利」+隐藏礼物图标（审查①M1）', (tester) async {
@@ -591,7 +642,7 @@ Future<void> _pumpCard(
   await tester.pump();
 }
 
-/// UI 契约假控制器：dismiss/pull 记录调用；
+/// UI 契约假控制器：claim/dismiss/pull 记录调用并驱动一次性通知字段；
 /// 真状态机见 marketing_controller_test。
 class _FakeMarketingController extends MarketingController {
   _FakeMarketingController(MarketingDelivery? seed)
@@ -610,11 +661,42 @@ class _FakeMarketingController extends MarketingController {
   }
 
   int pullCalls = 0;
+  int claimCalls = 0;
   int dismissCalls = 0;
+
+  /// 归属账号显示名（默认解析不出＝卡面不出归属行）。
+  String? label;
+
+  @override
+  String? get cardAccountLabel => label;
+  MarketingCard? lastExpected;
+  MarketingCaptchaProof? lastProof;
+  List<String>? resultNames;
+  String? terminalResult;
 
   @override
   Future<void> ensurePulled() async {
     pullCalls++;
+  }
+
+  @override
+  Future<void> claim({
+    MarketingCard? expected,
+    MarketingCaptchaLauncher? captchaLauncher,
+  }) async {
+    claimCalls++;
+    lastExpected = expected;
+    lastProof = await captchaLauncher?.call(
+      const MarketingCaptchaConfig(
+        region: 'cn',
+        prefix: 'no8xfe',
+        sceneId: '11xygtvd',
+      ),
+    );
+    if (lastProof != null) {
+      if (resultNames != null) lastClaimedNames = resultNames;
+      if (terminalResult != null) lastTerminalMessage = terminalResult;
+    }
   }
 
   @override

@@ -20,16 +20,19 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:zpocket/core/theme.dart';
 import 'package:zpocket/core/l10n.dart';
+import 'package:zpocket/core/official_account_quota.dart';
+import 'package:zpocket/state/account_store.dart';
 import 'package:zpocket/state/app_state.dart';
 import 'package:zpocket/state/app_state_scope.dart';
 import 'package:zpocket/state/marketing_controller.dart';
+import 'package:zpocket/state/welfare_center_controller.dart';
 import 'package:zpocket/transport/conversation.dart';
-import 'package:zpocket/transport/marketing_client.dart'
-    show MarketingDelivery;
+import 'package:zpocket/transport/marketing_client.dart';
 import 'package:zpocket/transport/project_tree.dart';
 import 'package:zpocket/ui/archived_tasks_page.dart';
 import 'package:zpocket/ui/automation_page.dart';
@@ -40,11 +43,15 @@ import 'package:zpocket/ui/notify_ledger_page.dart';
 import 'package:zpocket/ui/quota_banner.dart';
 import 'package:zpocket/ui/settings_conversation_page.dart';
 import 'package:zpocket/ui/settings_notifications_page.dart';
+import 'package:zpocket/ui/settings_accounts_page.dart';
 import 'package:zpocket/ui/settings_page.dart';
+import 'package:zpocket/ui/settings_welfare_page.dart';
 import 'package:zpocket/ui/settings_voice_page.dart';
 import 'package:zpocket/ui/subagents_page.dart';
 import 'package:zpocket/ui/task_center_page.dart';
 import 'package:zpocket/ui/usage_page.dart';
+
+import 'account_wiring_fixture.dart';
 
 const _minTouch = 48.0; // Material 触控下限（安卓）
 const _textScale = 1.3; // 华为大字体常见档
@@ -78,6 +85,16 @@ void main() {
 
   testWidgets('守卫·设置页', (tester) async {
     await _guard(tester, 'SettingsPage', const SettingsPage());
+
+  // account-wiring-1：账号与电脑连线图（种子三账号四电脑；空态由
+  // SettingsPage 场景同构覆盖不了——这里连账号块/电脑行/刷新钮的触控
+  // 与 1.3 字号溢出一起扫）。
+  await _guard(tester, 'SettingsAccountsPage', const SettingsAccountsPage(),
+      appState: () async {
+    final app = WiringApp();
+    await app.seed(withOrphan: true);
+    return app;
+  });
   });
 
   testWidgets('守卫·设置-对话子页', (tester) async {
@@ -98,6 +115,15 @@ void main() {
 
   testWidgets('守卫·设置-语音子页', (tester) async {
     await _guard(tester, 'SettingsVoicePage', const SettingsVoicePage());
+  });
+
+  testWidgets('守卫·设置-福利中心', (tester) async {
+    await _guard(
+      tester,
+      'SettingsWelfarePage',
+      const SettingsWelfarePage(),
+      appState: _buildGuardWelfareApp,
+    );
   });
 
   testWidgets('守卫·用量页', (tester) async {
@@ -199,11 +225,15 @@ void main() {
             'modelProviderId': 'account:individual-coding-plan-zai',
             'modelAccessMode': 'individual-coding-plan',
             'modelAccessAccountType': 'zai',
+            'modelAccessType': 'zhipu-account',
+            'modelSupportsImage': true, // 套餐 GLM-5.3：官方展示例外不标
           },
           {
             'value': 'bigmodel-api/glm-5.3',
             'name': 'GLM-5.3',
             'modelProviderId': 'bigmodel-api',
+            'modelAccessType': 'api-key',
+            'modelSupportsImage': true, // 行内「视觉」标签入守卫遍历
           },
         ],
         currentValue: null,
@@ -219,7 +249,12 @@ void main() {
       await showSubagentModelSheet(
         context,
         catalog: const [
-          {'value': 'p/m', 'name': 'Model'},
+          {
+            'value': 'p/m',
+            'name': 'Model',
+            'modelAccessType': 'api-key',
+            'modelSupportsImage': true, // 「视觉」→ Vision 入缺译守卫
+          },
         ],
         currentValue: null,
       );
@@ -420,6 +455,19 @@ void main() {
     );
     _expectNoMissing('MarketingClaimCard');
   });
+
+  testWidgets('英文·SettingsWelfarePage 无未翻译项', (tester) async {
+    L10n.resetForTest();
+    L10n.setTestLocale('en-US');
+    L10n.collectMissing = true;
+    await _guard(
+      tester,
+      'SettingsWelfarePage',
+      const SettingsWelfarePage(),
+      appState: _buildGuardWelfareApp,
+    );
+    _expectNoMissing('SettingsWelfarePage');
+  });
 }
 
 void _expectNoMissing(String label) {
@@ -513,6 +561,10 @@ class _GuardCatalogApp extends AppState {
             'value': 'prov/guard-$i',
             'name': 'Guard $i',
             'modelProviderId': 'prov',
+            'modelAccessType': 'api-key',
+            // 偶数行带「视觉」标签（纯展示件）：入触控/溢出/1.3 字号
+            // 遍历与英文缺译守卫。
+            'modelSupportsImage': i.isEven,
           },
       ],
     }),
@@ -551,12 +603,19 @@ class _GuardTasksApp extends AppState {
 }
 
 /// 单页守卫流程：折叠态尺寸 + 1.3 字号构建 → 收集溢出异常与触控目标。
-Future<void> _guard(WidgetTester tester, String label, Widget page) async {
+/// [appState] 给需要种子数据的页面（account-wiring-1 连线图）——不传时
+/// 用空 AppState（空态也是被守卫的面）。
+Future<void> _guard(
+  WidgetTester tester,
+  String label,
+  Widget page, {
+  Future<AppState> Function()? appState,
+}) async {
   tester.view.physicalSize = _compact;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
 
-  final app = AppState()..loaded = true;
+  final app = (await appState?.call() ?? AppState())..loaded = true;
   addTearDown(app.dispose);
 
   final errors = <FlutterErrorDetails>[];
@@ -774,4 +833,131 @@ class _GuardMarketingController extends MarketingController {
 
   @override
   Future<void> dismiss(MarketingCard expected) async {}
+
+  // 私有实验分支：领取入口 no-op（守卫只看渲染结构，不发网络/验证页）。
+  @override
+  Future<void> claim({
+    MarketingCard? expected,
+    MarketingCaptchaLauncher? captchaLauncher,
+  }) async {}
+}
+
+class _GuardWelfareStorage extends FlutterSecureStorage {
+  final Map<String, String> data = {};
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async => data[key];
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (value == null) {
+      data.remove(key);
+    } else {
+      data[key] = value;
+    }
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    data.remove(key);
+  }
+}
+
+class _GuardWelfareClient extends MarketingApiClient {
+  _GuardWelfareClient(this.accountId)
+    : super(
+        origin: Uri.parse('https://zcode.z.ai'),
+        jwtProvider: () async => 'jwt-$accountId',
+        deviceMid: '0f0b9ee9-3b1c-4a4e-9d2f-6d7c8f9a0b1c',
+      );
+
+  final String accountId;
+
+  @override
+  Future<MarketingTouchSnapshot> touch() async {
+    if (accountId == 'guard-1') {
+      return const MarketingTouchSnapshot(
+        serverTimeMs: 1764550000000,
+        language: 'zh-CN',
+        deliveries: [
+          MarketingDelivery(
+            campaignId: 'cmp-guard',
+            priority: 90,
+            position: 'popup',
+            title: '限时福利',
+            description: '领取专属额度福利包',
+            claimPlanId: 'plan-guard',
+          ),
+        ],
+      );
+    }
+    throw const MarketingUnavailable('network');
+  }
+
+  @override
+  void close() {}
+}
+
+Future<AppState> _buildGuardWelfareApp() async {
+  final accounts = AccountStore(storage: _GuardWelfareStorage());
+  await accounts.save(
+    jwt: 'jwt-1',
+    provider: 'bigmodel',
+    identity: 'guard-1',
+    setActive: true,
+  );
+  await accounts.save(
+    jwt: 'jwt-2',
+    provider: 'bigmodel',
+    identity: 'guard-2',
+    setActive: false,
+  );
+  final app = AppState(accountStore: accounts)..loaded = true;
+  app.welfareCenter = WelfareCenterController(
+    accountStore: accounts,
+    startPlanClient: OfficialStartPlanDirectClient(
+      httpGet: (_, headers) async {
+        if (headers['Authorization'] == 'Bearer jwt-1') {
+          return const (
+            statusCode: 200,
+            body:
+                '{"code":0,"data":{"server_time":1764550000,"plans":[{"user_plan_id":"up-1","plan_id":"start-plan","name":"Start Plan","status":"active"}],"balances":[{"user_plan_id":"up-1","plan_id":"start-plan","show_name":"Flash","total_units":100,"remaining_units":10,"used_units":90}]}}',
+          );
+        }
+        return const (statusCode: 401, body: '{}');
+      },
+    ),
+    clientBuilder: (id) async => _GuardWelfareClient(id),
+    originProvider: () => Uri.parse('https://zcode.z.ai'),
+    deviceMidProvider: () async => '0f0b9ee9-3b1c-4a4e-9d2f-6d7c8f9a0b1c',
+    localeProvider: () => L10n.resolvedLocale,
+    appVersionProvider: () async => '1.0.11-guard',
+    platformProvider: () => 'android',
+  );
+  return app;
 }

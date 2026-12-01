@@ -1,11 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/services.dart';
 
+import '../core/external_quota.dart' show sharedExternalQuotaClient;
 import '../core/localized_text.dart';
+import '../core/official_account_quota.dart' show sharedStartPlanDirectClient;
 import '../core/theme.dart';
+import '../core/update_check.dart' show kInAppUpdateDisabled;
+import '../core/whats_new.dart';
+import '../platform/capabilities.dart';
 import '../state/app_state_scope.dart';
 import 'app_widgets.dart';
 import 'markdown_view.dart';
+import 'update_flow.dart';
+import 'whats_new_sheet.dart';
 
 /// 关于 ZPocket（2026-11-04 开源说明聚合批）：
 /// 设置-关于组的唯一入口——把原先散落在 README / LICENSE /
@@ -61,6 +70,112 @@ class _AboutZcodePocketPageState extends State<AboutZcodePocketPage> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         children: [
           _header(context),
+          const AppSectionHeader('更新与说明'),
+          ListTile(
+            key: const ValueKey('about-whats-new'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.auto_awesome_outlined, size: 20),
+            title: Text(
+              tr('本版更新说明'),
+              style: const TextStyle(fontSize: AppType.uiBase),
+            ),
+            subtitle: Text(
+              tr('查看 v${kCurrentWhatsNew.version} 新增功能与体验优化'),
+              translate: false,
+              style: TextStyle(
+                fontSize: AppType.uiCaption,
+                color: context.colors.foregroundSubtle,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right, size: 18),
+            onTap: () => showWhatsNewSheet(context),
+          ),
+          if (!kInAppUpdateDisabled && ZpCapabilities.supportsSelfUpdate) ...[
+            ListTile(
+              key: const ValueKey('about-check-update'),
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.system_update_outlined, size: 20),
+              title: Text(
+                tr('软件更新'),
+                style: const TextStyle(fontSize: AppType.uiBase),
+              ),
+              subtitle: Text(
+                tr('检查新版本并应用内下载安装（需安装权限）'),
+                style: TextStyle(
+                  fontSize: AppType.uiCaption,
+                  color: context.colors.foregroundSubtle,
+                ),
+              ),
+              trailing: const Icon(Icons.chevron_right, size: 18),
+              onTap: () {
+                if (AppStateScope.maybeOf(context) != null) {
+                  unawaited(checkAndPrompt(context, manual: true));
+                }
+              },
+            ),
+            if (AppStateScope.maybeOf(context) case final app?)
+              ListenableBuilder(
+                listenable: app.uiPrefs,
+                builder: (context, _) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SwitchListTile(
+                      key: const ValueKey('settings-update-in-app'),
+                      contentPadding: EdgeInsets.zero,
+                      secondary: const Icon(Icons.download_outlined, size: 20),
+                      title: Text(
+                        tr('应用内更新'),
+                        style: const TextStyle(fontSize: AppType.uiBase),
+                      ),
+                      subtitle: Text(
+                        tr('关闭后仅提示新版本，不下载也不申请安装权限'),
+                        style: TextStyle(
+                          fontSize: AppType.uiCaption,
+                          color: context.colors.foregroundSubtle,
+                        ),
+                      ),
+                      value: app.uiPrefs.updateInAppEnabled,
+                      onChanged: (v) => app.uiPrefs.setUpdateInAppEnabled(v),
+                    ),
+                    // 更新源（ZPocket v1.3.0）：auto=双通道测速择优——国内走自建
+                    // 服务器，海外自动落 GitHub Releases；也可手动固定。
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              tr('更新源'),
+                              style: TextStyle(
+                                fontSize: AppType.uiCaption,
+                                color: context.colors.foregroundSubtle,
+                              ),
+                            ),
+                          ),
+                          _UpdateSourceSelector(
+                            value: app.uiPrefs.updateSource,
+                            onChanged: (v) =>
+                                unawaited(app.uiPrefs.setUpdateSource(v)),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              tr('自动=测速择优：国内走自建服务器，海外走 GitHub'),
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                color: context.colors.foregroundSubtlest,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
           const AppSectionHeader('声明'),
           _paragraph(
             context,
@@ -93,24 +208,25 @@ class _AboutZcodePocketPageState extends State<AboutZcodePocketPage> {
             tr('任务与用量快照、会话缓存以明文 JSON 存于应用私有目录，'
                 '不参与系统备份；可随时清除，重新打开各页面时自动重建。'),
           ),
-          ListTile(
-            key: const ValueKey('about-clear-cache'),
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.cleaning_services_outlined, size: 20),
-            title: Text(
-              tr('清除本地缓存'),
-              style: const TextStyle(fontSize: AppType.uiBase),
-            ),
-            subtitle: Text(
-              tr('删除任务/会话快照与通知台账；不影响草稿、排队消息、账号与设置'),
-              style: TextStyle(
-                fontSize: AppType.uiCaption,
-                color: context.colors.foregroundSubtle,
+          if (AppStateScope.maybeOf(context) != null)
+            ListTile(
+              key: const ValueKey('about-clear-cache'),
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.cleaning_services_outlined, size: 20),
+              title: Text(
+                tr('清除本地缓存'),
+                style: const TextStyle(fontSize: AppType.uiBase),
               ),
+              subtitle: Text(
+                tr('删除任务/会话快照与通知台账；不影响草稿、排队消息、账号与设置'),
+                style: TextStyle(
+                  fontSize: AppType.uiCaption,
+                  color: context.colors.foregroundSubtle,
+                ),
+              ),
+              trailing: const Icon(Icons.chevron_right, size: 18),
+              onTap: () => _confirmClearCache(context),
             ),
-            trailing: const Icon(Icons.chevron_right, size: 18),
-            onTap: () => _confirmClearCache(context),
-          ),
           const AppSectionHeader('开源'),
           ListTile(
             key: const ValueKey('about-project-license'),
@@ -280,7 +396,8 @@ class _AboutZcodePocketPageState extends State<AboutZcodePocketPage> {
   /// 快照 + 通知台账 → SnackBar 反馈。草稿/队列/账号/偏好各有独立存储，
   /// 不在此动作范围内。
   Future<void> _confirmClearCache(BuildContext context) async {
-    final app = AppStateScope.of(context);
+    final app = AppStateScope.maybeOf(context);
+    if (app == null) return;
     final ok = await showConfirmDialog(
       context,
       title: tr('清除本地缓存？'),
@@ -292,6 +409,8 @@ class _AboutZcodePocketPageState extends State<AboutZcodePocketPage> {
     if (!ok) return;
     await app.cacheStore?.clearAll();
     await app.notifyStore?.clearLedger();
+    sharedExternalQuotaClient.clearCache();
+    sharedStartPlanDirectClient.clearCache();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(tr('已清除本地缓存'))),
@@ -400,6 +519,69 @@ class _LicenseTextPageState extends State<LicenseTextPage> {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+/// ZPocket 更新源三档段选器（与外观页同款 token 化 50dp 触控高）。
+class _UpdateSourceSelector extends StatelessWidget {
+  const _UpdateSourceSelector({required this.value, required this.onChanged});
+
+  final String value;
+  final ValueChanged<String> onChanged;
+
+  static const _options = [
+    ('auto', '自动'),
+    ('selfhost', '自建'),
+    ('github', 'GitHub'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey('update-source-selector'),
+      height: 50,
+      decoration: BoxDecoration(
+        color: context.colors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        border: Border.all(color: context.colors.borderFaint),
+      ),
+      child: Row(
+        children: [
+          for (final (id, label) in _options)
+            Expanded(
+              child: GestureDetector(
+                key: ValueKey('update-source-$id'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => onChanged(id),
+                child: Container(
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.all(3),
+                  child: Container(
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: value == id
+                          ? context.colors.selected
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(AppRadius.sm),
+                    ),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.uiCaption,
+                        color: value == id
+                            ? context.colors.foreground
+                            : context.colors.foregroundSubtle,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

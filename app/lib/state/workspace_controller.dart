@@ -68,7 +68,7 @@ class WorkspaceController {
   bool siDormant = false;
   Timer? _siRetryTimer;
   bool _siRetrying = false;
-  bool _bootstrapInFlight = false;
+  CompanionClient? _bootstrapClient;
   Future<void> Function()? _lastOpenAction;
   int _redriveAttempt = 0;
   bool _redriveInFlight = false;
@@ -204,18 +204,20 @@ class WorkspaceController {
   }
 
   Future<void> bootstrapWorkspace(CompanionClient client) async {
-    // 断线批（2026-10-26）并发守卫：重驱动与 _startBootstrapWhenPaired
-    // 监听会在同一 paired 边沿各自调用本函数—— 的守卫只挡"已完成"，
-    // 挡不住两个在飞 bootstrap 各开一个桥（原始病灶）。在飞互斥。
-    if (_bootstrapInFlight) {
+    // 断线批（2026-10-26）并发守卫：仅在同一 client 实例仍在飞时互斥；
+    // suspend/resume 生成新 client 后旧 attempt 尚未退出 2s 退避窗也不得
+    // 挡死新 client 的冷启建桥（多电脑回前台复现）。
+    if (identical(_bootstrapClient, client)) {
       _onLog('[workspace] bootstrap skipped: another bootstrap in flight');
       return;
     }
-    _bootstrapInFlight = true;
+    _bootstrapClient = client;
     try {
       await _doBootstrapWorkspace(client);
     } finally {
-      _bootstrapInFlight = false;
+      if (identical(_bootstrapClient, client)) {
+        _bootstrapClient = null;
+      }
     }
   }
 
@@ -642,6 +644,11 @@ class WorkspaceController {
         sub = await conv.subscribeSessionsIndex(maxAttempts: 1);
         siDormant = false;
       } catch (e) {
+        if (isGone()) {
+          if (openingStillMine()) workspaceOpening = false;
+          bridge.dispose();
+          return;
+        }
         if ('$e'.contains('ChannelRpcError')) {
           _onLog('[workspace] si transient ($e), one more attempt');
           try {

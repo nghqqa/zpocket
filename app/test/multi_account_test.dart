@@ -72,11 +72,18 @@ AccountV2Profile _v2(String sid, String accountId) => AccountV2Profile(
       addedAt: DateTime.fromMillisecondsSinceEpoch(1700000000000),
     );
 
-ComputerStack _stackOf(AccountV2Profile p) => ComputerStack(
-      profile: p,
-      onLog: (_) {},
-      onFailure: (_, _) {},
-    );
+class _ActivationProbeStack extends ComputerStack {
+  _ActivationProbeStack(DeviceProfile profile)
+    : super(profile: profile, onLog: (_) {}, onFailure: (_, _) {});
+
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<void> pokeOrResume() async {}
+}
+
+ComputerStack _stackOf(AccountV2Profile p) => _ActivationProbeStack(p);
 
 Future<(AppState, AccountStore, ProfileStore)> _boot(
   _MemStorage mem, {
@@ -158,6 +165,35 @@ void main() {
       (profiles.first as AccountV2Profile).accountId,
       'acc-b',
       reason: '改绑到刚登录的账号',
+    );
+  });
+
+  test('激活其他账号的电脑：当前账号随 activeProfile 同步', () async {
+    final mem = _MemStorage();
+    final (app, accounts, ps) = await _boot(
+      mem,
+      profiles: [_v2('sid-a', 'acc-a'), _v2('sid-b', 'acc-b')],
+    );
+    addTearDown(app.dispose);
+    await accounts.save(jwt: _jwt('acc-a'), provider: 'bigmodel');
+    await accounts.save(jwt: _jwt('acc-b'), provider: 'zai');
+    await accounts.setLastUsed('acc-a');
+    final profiles = await ps.listProfiles();
+    app.profiles = profiles;
+    for (final profile in profiles) {
+      app.debugRegisterStackForTest(
+        _stackOf(profile as AccountV2Profile),
+      );
+    }
+
+    await app.activate(profiles[0]);
+    expect(await accounts.lastUsedAccountId, 'acc-a');
+    await app.activate(profiles[1]);
+    expect(app.activeProfile?.deviceSid, 'sid-b');
+    expect(
+      await accounts.lastUsedAccountId,
+      'acc-b',
+      reason: '当前电脑切到 acc-b 后，福利/配对所用当前账号也必须跟随',
     );
   });
 }

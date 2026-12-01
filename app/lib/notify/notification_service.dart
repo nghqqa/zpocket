@@ -56,9 +56,11 @@ class NotifyActiveEntry {
 
 /// 点击路由 payload（不塞完整对象，sid+taskId 反查——设计文档约定）。
 class NotifyTapPayload {
+  static const kindWelfare = 'welfareAvailable';
+
   final String deviceSid;
   final String taskId;
-  final String kind; // NotifyEventKind.name
+  final String kind; // NotifyEventKind.name 或 kindWelfare
 
   /// 通知产生时刻（事件 atMs）——两步式深链用它定位「产生通知的那条
   /// 消息」（2026-11-04 用户拍板：打开会话后弹短暂浮层，用户确认再定位）。
@@ -69,6 +71,15 @@ class NotifyTapPayload {
   final String? interactionId;
   const NotifyTapPayload(this.deviceSid, this.taskId, this.kind,
       {this.atMs = 0, this.interactionId});
+
+  /// 福利通知点击负载（点开直达「设置 → 福利中心」）。
+  const NotifyTapPayload.welfare({this.atMs = 0})
+      : deviceSid = '',
+        taskId = '',
+        kind = kindWelfare,
+        interactionId = null;
+
+  bool get isWelfare => kind == kindWelfare;
 
   String encode() => jsonEncode({
         'sid': deviceSid,
@@ -82,14 +93,19 @@ class NotifyTapPayload {
     if (raw == null || raw.isEmpty) return null;
     try {
       final map = (jsonDecode(raw) as Map).cast<String, dynamic>();
+      final kind = '${map['kind'] ?? ''}';
+      final at = (map['at'] as num?)?.toInt() ?? 0;
+      if (kind == kindWelfare) {
+        return NotifyTapPayload.welfare(atMs: at);
+      }
       final sid = '${map['sid'] ?? ''}';
       final task = '${map['task'] ?? ''}';
       if (sid.isEmpty || task.isEmpty) return null;
       return NotifyTapPayload(
         sid,
         task,
-        '${map['kind'] ?? ''}',
-        atMs: (map['at'] as num?)?.toInt() ?? 0,
+        kind,
+        atMs: at,
         interactionId: map['iid'] == null ? null : '${map['iid']}',
       );
     } catch (_) {
@@ -190,6 +206,8 @@ class NotificationService {
   static const channelApprovals = 'approvals'; // 审批：高优先级 heads-up
   static const channelTasks = 'tasks'; // 完成/失败
   static const channelGoals = 'goals'; // Goal 里程碑
+  static const channelWelfare = 'welfare'; // 官方福利提醒（默认优先级）
+  static const welfareNotificationId = 900; // 避开常驻 100 与任务 1000+
 
   /// 任务完成横幅渠道（orientation-unlock-1 批）：tasks 的可切换高优
   /// 档——Android 8+ 渠道 importance 创建即固化、代码不可升级，升档
@@ -430,6 +448,35 @@ class NotificationService {
     await backend.cancel(id);
     _active.remove(id);
     _idsByTask.remove('${NotifyChannel.approvals.name}:$sessionId');
+  }
+
+  /// 推送或原地更新官方福利汇总通知（固定 ID 900，不与任务/审批堆叠）。
+  Future<bool> postWelfare({
+    required String title,
+    required String body,
+    int atMs = 0,
+  }) async {
+    if (!_ready) return false;
+    try {
+      await backend.show(
+        welfareNotificationId,
+        title,
+        body,
+        channelWelfare,
+        NotifyTapPayload.welfare(atMs: atMs).encode(),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 撤销通知栏中的过期福利提醒（领取或忽略全部可领活动后调用）。
+  Future<void> cancelWelfare() async {
+    if (!_ready) return;
+    try {
+      await backend.cancel(welfareNotificationId);
+    } catch (_) {}
   }
 
   /// 回前台清过时通知（Tactic 借鉴）：任务/Goal 通道全清（完成类通知
@@ -687,6 +734,7 @@ class FlutterLocalNotificationsBackend implements NotificationBackend {
     // 系统设置里用户可见的渠道名——「横幅」后缀与 tasks 区分。
     NotificationService.channelTasksAlert => tr('任务完成（横幅）'),
     NotificationService.channelGoals => tr('目标进展'),
+    NotificationService.channelWelfare => tr('官方福利提醒'),
     _ => id,
   };
 }

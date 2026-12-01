@@ -317,6 +317,8 @@ class _PairingPageState extends State<PairingPage> {
             const SizedBox(height: 8),
             // V2 账号登录：新版桌面（3.16+）凭据核心=同账号
             // 登录，扫码只是快捷方式——登录后可直接从设备列表选电脑。
+            // 若从已登录账号入口传入 accountId，不再提示「账号登录」，直接
+            // 引导从该账号在线设备选择（account-wiring-6）。
             if (L10n.resolvedLocale == 'en-US')
               OutlinedButton(
                 key: const ValueKey('account-login-entry'),
@@ -331,8 +333,10 @@ class _PairingPageState extends State<PairingPage> {
                 style: OutlinedButton.styleFrom(
                   minimumSize: const Size.fromHeight(48),
                 ),
-                child: const Text(
-                  '账号登录（新版桌面 3.16+）',
+                child: Text(
+                  widget.accountId != null
+                      ? '从该账号在线设备选择'
+                      : '账号登录（新版桌面 3.16+）',
                   maxLines: 2,
                   textAlign: TextAlign.center,
                 ),
@@ -348,8 +352,16 @@ class _PairingPageState extends State<PairingPage> {
                           source: Uri.parse('https://zcode.z.ai/remote/v4'),
                         ),
                       ),
-                icon: const Icon(Icons.account_circle_outlined),
-                label: const Text('账号登录（新版桌面 3.16+）'),
+                icon: Icon(
+                  widget.accountId != null
+                      ? Icons.devices_outlined
+                      : Icons.account_circle_outlined,
+                ),
+                label: Text(
+                  widget.accountId != null
+                      ? '从该账号在线设备选择'
+                      : '账号登录（新版桌面 3.16+）',
+                ),
               ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
