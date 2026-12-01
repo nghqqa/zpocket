@@ -53,7 +53,7 @@ class WhatsNewRelease {
 
 /// 当前随包发布的版本更新说明（发下一版时替换为新版本内容与精选截图）。
 const WhatsNewRelease kCurrentWhatsNew = WhatsNewRelease(
-  version: '1.0.11',
+  version: '1.9.0',
   headline: '账号与电脑连线图、福利中心与多电脑首页汇总',
   highlights: [
     WhatsNewHighlight(

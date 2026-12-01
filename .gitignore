@@ -7,3 +7,4 @@ local.properties
 *.p12
 .dart_tool/
 build/
+tools/logs/real-font-review/
