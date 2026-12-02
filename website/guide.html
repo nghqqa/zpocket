@@ -45,7 +45,7 @@
       </nav>
       <div class="nav-actions">
         <a href="https://github.com/nghqqa/zpocket/blob/main/docs/user-guide.md" target="_blank" rel="noopener" class="btn btn-ghost">Markdown 原文</a>
-        <a href="index.html#download" class="btn btn-primary btn-sm">下载 v1.8.2</a>
+        <a href="index.html#download" class="btn btn-primary btn-sm">下载 v1.9.0</a>
       </div>
     </div>
   </header>
@@ -64,27 +64,29 @@
 
     <article class="guide-content">
       <div class="guide-header">
-        <span class="eyebrow">USER GUIDE · v1.8.2</span>
+        <span class="eyebrow">USER GUIDE · v1.9.0</span>
         <h1>ZPocket 用户手册</h1>
-        <p>面向日常手机端使用，涵盖配对连接、通知栏快捷审批、机型后台保活、工作区取文件、工作流控制与隐私安全。</p>
+        <p>面向日常手机端使用，涵盖多电脑连线、配对连接、通知栏快捷审批、机型后台保活、工作区取文件、用量速览、福利中心与隐私安全。</p>
       </div>
 
       <section id="setup" class="guide-section">
         <h2>一、安装与首次配对</h2>
         <ul>
           <li><strong>手机端要求</strong>：Android 7.0 及以上（主流手机选 <code>arm64-v8a</code>，旧款 32 位选 <code>armeabi-v7a</code>）。</li>
-          <li><strong>桌面端要求</strong>：电脑端已安装并登录 <strong>ZCode 桌面端</strong>（上下文下钻、子代理逐条停止、冷会话秒开需 <code>3.18+</code>；后台 Bash 失败摘要需 <code>3.19+</code>）。</li>
-          <li><strong>连接方式</strong>：打开 ZPocket 后使用与桌面端相同的账号登录，或直接扫码配对。若绑定了多台电脑，每台电脑的数据与凭据在 App 内独立隔离，可随时显式切换。</li>
+          <li><strong>桌面端要求</strong>：电脑端已安装并登录 <strong>ZCode 桌面端</strong>（已验证兼容 <code>3.18.0–4.1.2</code>；上下文下钻、子代理逐条停止、冷会话秒开需 <code>3.18+</code>；后台 Bash 失败摘要需 <code>3.19+</code>）。</li>
+          <li><strong>「账号与电脑」连线与切换</strong>：在「设置 → 账号与功能 → 账号管理」中通过左账号、右电脑连线图管理多账号与多电脑，实虚线直观看清在线与连接状态，支持一键切换、自动发现云端未配对电脑；若电脑端换了账号，可直接在首页顶部横幅或连线图一键「换账号重连」。</li>
         </ul>
       </section>
 
       <section id="features" class="guide-section">
         <h2>二、日常使用核心功能</h2>
         <ul>
-          <li><strong>任务主页与双栏视图</strong>：任务按时间与项目分组展示，支持项目排序、置顶与归档。平板或折叠屏展开态（逻辑宽度 ≥600dp）自动开启「左栏任务 + 右栏会话」双栏模式，且支持整栏收起。</li>
-          <li><strong>冷会话秒开历史（v1.6.0）</strong>：打开已退出的旧会话时，先立即渲染历史消息，再在后台唤醒桌面端运行时；唤醒期间可正常输入并保存草稿，就绪后自动恢复发送。</li>
-          <li><strong>通知栏快捷审批</strong>：开启审批通知提醒后，收到权限请求通知时可直接下拉通知栏点击「批准」或「拒绝」，无需解锁或进入会话。</li>
-          <li><strong>上下文下钻与配置溯源</strong>：用量页点击「组成明细」可查看 11 类上下文占用；消息流中切换过模型或思考档时，消息上方会显示当时的配置快照角标。</li>
+          <li><strong>同账号多电脑首页实时汇总</strong>：开启「设置 → 通用 → 对话与首页 → 首页显示其他电脑任务」后，首页实时汇总当前账号下最多 3 台在线电脑的项目与任务（带所属电脑徽章）；新建任务弹窗顶部也可直接切换目标电脑。项目页签默认按桌面端顺序同步，支持拖动微调与一键复位。</li>
+          <li><strong>任务主页与双栏视图</strong>：任务按时间与项目分组展示，支持搜索、置顶与归档。平板或折叠屏展开态（逻辑宽度 ≥600dp）自动开启「左栏任务 + 右栏会话」双栏模式并支持整栏收起；支持 90/120/144Hz 高刷与系统小窗模式。</li>
+          <li><strong>首页「用量速览」与外部额度查询</strong>：点击主页顶栏用量图标可查看 GLM Coding Plan 与 Start Plan 汇总，点右上角 <code>+</code> 可添加外部套餐额度查询（Kimi Coding、OpenCode Go、GLM 直连、小米 MiMo、Ollama Cloud、Command Code）。</li>
+          <li><strong>福利中心与手机端直领</strong>：在「设置 → 账号与功能 → 福利中心」可查看本机全部账号的福利包余量与活动状态，完成口算与官方安全验证后直接在手机端领取；可在通知设置开启低打扰「官方福利提醒」。</li>
+          <li><strong>已保存工作流一键启动</strong>：任务主页右上角菜单点击「已保存工作流」，可按当前项目或全局工作流分类直接或填参启动。</li>
+          <li><strong>冷会话秒开历史 &amp; 通知栏快捷审批</strong>：已退出的旧会话先即时渲染历史再后台唤醒桌面端；收到权限请求通知时可直接在通知栏点击「批准」「拒绝」或通过「拒绝并说明（<code>RemoteInput</code>）」附带拒因回传会话。</li>
         </ul>
       </section>
 
@@ -114,9 +116,9 @@
       <section id="files" class="guide-section">
         <h2>四、工作区文件保存与产物分享</h2>
         <ul>
-          <li><strong>工作区直读保存（不耗模型额度）</strong>：点击文件摘要行右侧下载按钮，或直接点按聊天消息里的文件路径，即可预览或保存到手机 SAF 目录（支持进度显示、取消、单文件与本轮产物批量保存）。</li>
-          <li><strong>流式落盘校验</strong>：大文件采用分段写入磁盘 + 逐段 <code>SHA-256</code> 校验，避免低内存手机触发 OOM。</li>
-          <li><strong>工作流产物收集与分享（顶栏 ⬇）</strong>：点击会话顶栏 <code>⬇</code> 进入产物页，可一键发送「收集产物」指令让 Agent 发布文件，并对图片、网页、代码或二进制产物进行预览与分享。</li>
+          <li><strong>工作区文件浏览器 &amp; 已保存产物中心</strong>：会话菜单点击「工作区文件」可按关键字或目录快捷筛选并零额度预览 / 保存文件；所有已保存到手机的记录统一收录在「设置 → 账号与功能 → 已保存产物」中，支持复制路径与复分享。</li>
+          <li><strong>工作区直读保存（不耗模型额度）</strong>：点击文件摘要行右侧下载按钮，或直接点按聊天消息里的文件路径，即可预览或保存到手机 SAF 目录（支持进度显示、取消、单文件与本轮产物批量保存）；大文件采用分段流式落盘 + <code>SHA-256</code> 校验。</li>
+          <li><strong>工作流产物收集与分享（顶栏 ⬇）</strong>：点击会话顶栏 <code>⬇</code> 进入产物页，可一键发送「收集产物」指令让 Agent 发布文件，并对图片、PDF、网页、代码或二进制产物进行预览与分享。</li>
         </ul>
       </section>
 
@@ -132,9 +134,9 @@
       <section id="security" class="guide-section">
         <h2>六、安全、隐私与更新</h2>
         <ul>
-          <li><strong>应用锁与防截屏</strong>：支持系统生物识别/锁屏凭证或独立 PIN 码，可配置后台自动锁定时间与防截屏 / 隐藏多任务缩略图。</li>
+          <li><strong>应用锁与防截屏</strong>：可在「设置 → 安全」开启系统生物识别 / 锁屏凭证或独立 PIN 码，配置后台自动锁定时间与防截屏 / 隐藏多任务缩略图。</li>
           <li><strong>普通删除 vs 永久删除</strong>：普通删除仅移出列表；归档任务中的「永久删除」会彻底清除会话与关联文件，需通过「范围预览 → PIN/锁屏验证 → 结果回执」三段防呆确认。</li>
-          <li><strong>更新源与完整性校验</strong>：设置页支持「自动测速（auto）」「自有服务器（selfhost）」「GitHub Releases（github）」三档更新源，安装前强制校验 <code>SHA-256</code> 与发布签名指纹。</li>
+          <li><strong>更新源与完整性校验</strong>：设置页已精简为「账号与功能 / 通用 / 安全 / 关于」四组，软件更新、更新源（自动测速 / 自建 / GitHub 三档）与本版更新说明统一位于「设置 → 关于」，安装前强制校验 <code>SHA-256</code> 与发布签名指纹。</li>
         </ul>
       </section>
 

@@ -128,6 +128,54 @@ void main() {
     test('auto：双不可达回落自建清单', () async {
       expect(await pick('auto', null, null), kUpdateManifestUrl);
     });
+
+    test('auto：GitHub 探测地址指向 nghqqa/zpocket', () async {
+      final probed = <String>[];
+      await resolveUpdateSource('auto', probe: (url) async {
+        probed.add(url);
+        return 10;
+      });
+      expect(
+        probed,
+        contains(contains('nghqqa/zpocket/releases/latest')),
+      );
+      expect(probed.join('\n'), isNot(contains('JZYLukis/zcode-pocket')));
+    });
+  });
+
+  test('fetchLatestRelease(github) 请求 nghqqa/zpocket 仓库端点并解析资产', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    String? requestedPath;
+    final sub = server.listen((req) async {
+      requestedPath = req.uri.path;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode({
+        'tag_name': 'v1.9.0',
+        'body': '## 1.9.0\n- 更新通道修复',
+        'assets': [
+          {
+            'name': 'zpocket-1.9.0-arm64-v8a.apk',
+            'browser_download_url':
+                'https://github.com/nghqqa/zpocket/releases/download/v1.9.0/zpocket-1.9.0-arm64-v8a.apk',
+            'digest': 'sha256:${'f' * 64}',
+          },
+        ],
+      }));
+      await req.response.close();
+    });
+    debugUpdateApiBaseOverride = 'http://127.0.0.1:${server.port}';
+    addTearDown(() async {
+      debugUpdateApiBaseOverride = null;
+      await sub.cancel();
+      await server.close(force: true);
+    });
+
+    final info = await fetchLatestRelease(updateSource: kUpdateSourceGitHub);
+    expect(requestedPath, '/repos/nghqqa/zpocket/releases/latest');
+    expect(info.version, '1.9.0');
+    expect(info.assets, hasLength(1));
+    expect(info.assets.first.name, 'zpocket-1.9.0-arm64-v8a.apk');
+    expect(info.assets.first.sha256Hex, 'f' * 64);
   });
 
   group('parseManifestJson（自建清单）', () {

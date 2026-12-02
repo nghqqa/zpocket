@@ -10,15 +10,15 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-const _kRepo = 'JZYLukis/zcode-pocket';
+const _kRepo = 'nghqqa/zpocket';
 
 /// ZPocket 自建更新清单（P0 文件下载批同期，2026-11-13）：HTTPS 静态
 /// JSON 放自有服务器/域名，格式
 /// `{"version":"1.0.6","notes":"…","assets":[{"name":"zpocket-1.0.6-
 /// arm64-v8a.apk","url":"https://…/zpocket-1.0.6-arm64-v8a.apk",
 /// "sha256":"64 位十六进制"}]}`——assets.name 须含 ABI 串（assetForAbi 按
-/// name 匹配）。置空串=回落 GitHub Releases（_kRepo，上游仓库——签名
-/// 不同装不上，仅作保留路径）。发版用 tools/release.py 一键产出清单。
+/// name 匹配）。置空串=回落 GitHub Releases（_kRepo，本仓库——同自有发布
+/// 钥签名）。发版用 tools/release.py 一键产出清单。
 const kUpdateManifestUrl =
     'https://nghqqa.cn/updates/manifest.json';
 
@@ -139,7 +139,7 @@ int compareSemver(List<int> a, List<int> b) {
   return 0;
 }
 
-/// ABI → 资产匹配（资产名后缀 zcode-pocket-<版本>-<abi>.apk）。
+/// ABI → 资产匹配（资产名后缀 zpocket-<版本>-<abi>.apk）。
 UpdateAsset? pickAssetForAbi(List<UpdateAsset> assets, String abi) {
   // SUPPORTED_ABIS[0] 可能返回 arm64-v8a/armeabi-v7a/x86_64 等；做一次
   // 常见别名归一（arm64→arm64-v8a）。

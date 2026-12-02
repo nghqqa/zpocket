@@ -1,21 +1,21 @@
 {
-    "version":  "1.8.2",
-    "notes":  "高刷屏适配与流畅度优化：支持 Android 90Hz/120Hz/144Hz 同分辨率最高刷新率，流式输出合帧窗口优化至 64ms，消息列表新增 RepaintBoundary 隔离重绘",
-    "assets":  [
-                   {
-                       "name":  "zpocket-1.8.2-arm64-v8a.apk",
-                       "url":  "https://nghqqa.cn/updates/zpocket-1.8.2-arm64-v8a.apk",
-                       "sha256":  "65afc551539b6dbfc93635941eef508bee20e6b8ca9a788ab893fa477360c480"
-                   },
-                   {
-                       "name":  "zpocket-1.8.2-armeabi-v7a.apk",
-                       "url":  "https://nghqqa.cn/updates/zpocket-1.8.2-armeabi-v7a.apk",
-                       "sha256":  "2e1fdfa7714921b5dff819fad50ba5a297d547a3c1f73b3aa20a277f9fc86ae3"
-                   },
-                   {
-                       "name":  "zpocket-1.8.2-x86_64.apk",
-                       "url":  "https://nghqqa.cn/updates/zpocket-1.8.2-x86_64.apk",
-                       "sha256":  "5885d3617a36f505e8cff94675b9e85c153d14eeeee21aafe05a1e451f99b7d9"
-                   }
-               ]
+    "version": "1.9.0",
+    "notes": "上游同步与 ZCode 4.0/4.1 兼容：新增同账号多电脑首页汇总、账号与电脑连线图、福利中心与手机端直领、首页用量速览与外部额度查询、已保存工作流一键启动；修复电脑换账号自动接续、系统小窗白屏与 GitHub 更新源地址",
+    "assets": [
+        {
+            "name": "zpocket-1.9.0-arm64-v8a.apk",
+            "url": "https://nghqqa.cn/updates/zpocket-1.9.0-arm64-v8a.apk",
+            "sha256": "3f8134870eb9f76cab7e70952f16cf520f7c8a36108dd44d25a8dacd8f0de143"
+        },
+        {
+            "name": "zpocket-1.9.0-armeabi-v7a.apk",
+            "url": "https://nghqqa.cn/updates/zpocket-1.9.0-armeabi-v7a.apk",
+            "sha256": "dbfc70839e2f425f0d322bc99c65b5919b1917ecbe0bd8a46f5ee1dc84ffecbb"
+        },
+        {
+            "name": "zpocket-1.9.0-x86_64.apk",
+            "url": "https://nghqqa.cn/updates/zpocket-1.9.0-x86_64.apk",
+            "sha256": "c75dffc68d23f7fb3593097f627e0b5df3921f6b763dad2a17378e0d7a92fd24"
+        }
+    ]
 }

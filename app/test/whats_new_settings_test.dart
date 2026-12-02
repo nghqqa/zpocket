@@ -168,7 +168,7 @@ void main() {
       expect(reloaded.lastSeenWhatsNewVersion, '1.9.0');
     });
 
-    test('kCurrentWhatsNew 仅重点项配图（3 项带浅深图，2 项纯文字，含换账号接续修复）', () {
+    test('kCurrentWhatsNew 仅重点项配图（5 项带浅深图，3 项纯文字，含换账号接续与小窗白屏修复）', () {
       expect(kCurrentWhatsNew.version, '1.9.0');
       final withShots = kCurrentWhatsNew.highlights
           .where((h) => h.hasScreenshot)
@@ -176,12 +176,12 @@ void main() {
       final textOnly = kCurrentWhatsNew.highlights
           .where((h) => !h.hasScreenshot)
           .toList();
-      expect(withShots, hasLength(3));
-      expect(textOnly, hasLength(2));
+      expect(withShots, hasLength(5));
+      expect(textOnly, hasLength(3));
       // 用户可见的缺陷修复也要进更新说明，不能只有新功能。
       expect(
         textOnly.map((h) => h.title),
-        contains('电脑端换账号后手机自动接续'),
+        containsAll(['电脑端换账号后手机自动接续', '小窗模式白屏修复']),
       );
       for (final item in withShots) {
         expect(item.lightImageAsset, endsWith('.webp'));

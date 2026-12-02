@@ -107,7 +107,7 @@ class UpdateDownload {
     // GitHub 资产 302 到下载域——必须跟随重定向。
     req.followRedirects = true;
     req.maxRedirects = 5;
-    req.headers.set('User-Agent', 'zcode-pocket-updater');
+    req.headers.set('User-Agent', 'zpocket-updater');
     if (existed > 0) {
       req.headers.set('Range', 'bytes=$existed-');
     }

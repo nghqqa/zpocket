@@ -81,6 +81,22 @@ const WhatsNewRelease kCurrentWhatsNew = WhatsNewRelease(
       darkImageAsset: 'assets/whats_new/home_multi_dark.webp',
     ),
     WhatsNewHighlight(
+      iconName: 'usage',
+      title: '首页「用量速览」与多账号聚合',
+      description:
+          '首页顶栏新增用量速览，同屏查看官方 GLM Coding Plan、激活态 Start Plan 福利包（桌面离线也可直连查看）与多账号缓存；点右上角 + 可自定义排序、显隐，并按需添加外部套餐额度查询（支持 Kimi Coding、OpenCode Go、GLM Coding Plan 直连、小米 MiMo Token Plan、Ollama Cloud、Command Code，查询方式与开源工具 cc-switch 的实现同类；仅查剩余额度，订阅与模型配置请在桌面端完成）。',
+      lightImageAsset: 'assets/whats_new/usage_quick_light.webp',
+      darkImageAsset: 'assets/whats_new/usage_quick_dark.webp',
+    ),
+    WhatsNewHighlight(
+      iconName: 'workflow',
+      title: '已保存工作流一键启动',
+      description:
+          '任务主页右上角菜单新增「已保存工作流」，按当前项目与全局分类浏览，支持无参一键运行或填写参数校验后直接启动。',
+      lightImageAsset: 'assets/whats_new/saved_workflows_light.webp',
+      darkImageAsset: 'assets/whats_new/saved_workflows_dark.webp',
+    ),
+    WhatsNewHighlight(
       iconName: 'claim',
       title: '手机端直接领取官方福利',
       description:
@@ -91,6 +107,12 @@ const WhatsNewRelease kCurrentWhatsNew = WhatsNewRelease(
       title: '电脑端换账号后手机自动接续',
       description:
           '电脑端退出并登录另一个账号后，手机不再一直停在「等待桌面端确认」：会识别这台电脑的新账号并给出「换账号重连」，点一下即接上；同一账号下换了设备身份则自动接上。',
+    ),
+    WhatsNewHighlight(
+      iconName: 'window',
+      title: '小窗模式白屏修复',
+      description:
+          '部分机型把应用挂到系统小窗后整页空白、只剩悬浮按钮；现已修正被错误放大的顶部安全区，小窗内可正常使用。',
     ),
   ],
 );

@@ -45,7 +45,7 @@
       </nav>
       <div class="nav-actions">
         <a href="https://github.com/nghqqa/zpocket/blob/main/CHANGELOG.md" target="_blank" rel="noopener" class="btn btn-ghost">Markdown 原文</a>
-        <a href="index.html#download" class="btn btn-primary btn-sm">下载 v1.8.2</a>
+        <a href="index.html#download" class="btn btn-primary btn-sm">下载 v1.9.0</a>
       </div>
     </div>
   </header>
@@ -53,7 +53,8 @@
   <main class="container guide-layout">
     <aside class="guide-toc" aria-label="版本目录">
       <div class="toc-title">版本索引</div>
-      <a href="#v1.8.2" class="toc-latest"><span>v1.8.2</span><span class="toc-pill">最新</span></a>
+      <a href="#v1.9.0" class="toc-latest"><span>v1.9.0</span><span class="toc-pill">最新</span></a>
+      <a href="#v1.8.2">v1.8.2 · 高刷与流畅度</a>
       <a href="#v1.8.1">v1.8.1 · 质量加固</a>
       <a href="#v1.8.0">v1.8.0 · 独立演进</a>
       <a href="#v1.7.0">v1.7.0 · PDF / 搜索</a>
@@ -70,7 +71,7 @@
 
     <article class="guide-content">
       <div class="guide-header">
-        <span class="eyebrow">CHANGELOG · v1.8.2</span>
+        <span class="eyebrow">CHANGELOG · v1.9.0</span>
         <h1>ZPocket 更新日志</h1>
         <p>记录所有面向用户的功能演进、性能优化与缺陷修复。版本号遵循 SemVer，构建码为 <code>YYYYMMDDNN</code>。</p>
         <div class="cl-filters" role="group" aria-label="按阶段筛选版本">
@@ -81,12 +82,44 @@
         </div>
       </div>
 
+      <!-- v1.9.0 -->
+      <section id="v1.9.0" class="guide-section cl-card cl-card-latest" data-era="upstream">
+        <div class="cl-head">
+          <div class="cl-title-wrap">
+            <h2 class="cl-ver">v1.9.0</h2>
+            <span class="cl-badge cl-badge-latest">LATEST</span>
+            <span class="cl-date">2026-12-02</span>
+          </div>
+          <a href="https://github.com/nghqqa/zpocket/releases/tag/v1.9.0" target="_blank" rel="noopener" class="cl-rel-link">GitHub Release ↗</a>
+        </div>
+        <p class="cl-summary">上游同步与 ZCode 4.0 / 4.1 兼容版本（合入上游 <code>zcode-pocket</code> v1.0.10 + v1.0.11，已验证兼容 ZCode 桌面端 3.18.0–4.1.2）。</p>
+        <div class="cl-group">
+          <span class="cl-tag cl-tag-added">新增 Added</span>
+          <ul>
+            <li><strong>同账号多电脑首页实时汇总与新建选电脑</strong>：开启「设置 → 对话与首页 → 首页显示其他电脑任务」后，首页实时汇总当前账号下最多 3 台在线电脑的项目与任务（按设备去重、带电脑徽章），新建任务弹窗顶部支持直接切换目标电脑。</li>
+            <li><strong>「账号与电脑」双列连线图</strong>：账号管理页重构为左账号、右电脑关系视图，实虚线与配色清晰呈现激活、在线与换账号改绑状态，支持点击在线电脑一键切换与自动发现云端未配对电脑。</li>
+            <li><strong>「福利中心」、官方福利提醒与手机端直领</strong>：设置新增「福利中心」，支持直连官方服务并发查看本机全部已登录账号的福利包余量与活动状态，并在口算与官方安全验证后直接在手机端领取；同步新增低打扰「官方福利提醒」通知开关。</li>
+            <li><strong>首页「用量速览」与外部订阅额度查询</strong>：主页顶栏新增「用量速览」两列进度网格，聚合多账号 GLM Coding Plan / Start Plan，并支持按需添加外部套餐额度查询（Kimi Coding、OpenCode Go、GLM Coding Plan 直连、小米 MiMo Token Plan、Ollama Cloud、Command Code）。</li>
+            <li><strong>已保存工作流一键启动</strong>：任务主页菜单新增「已保存工作流」入口，支持浏览当前项目与全局工作流并直接或填参启动。</li>
+            <li><strong>项目顺序跟随桌面端</strong>：项目页签默认按桌面端侧栏顺序同步排列，支持自定义拖动及「恢复跟随桌面」复位。</li>
+            <li><strong>设置页四组重构与升级「更新说明」弹层</strong>：设置页精简为「账号与功能 / 通用 / 安全 / 关于」四组，保留 ZPocket「已保存产物中心」入口并将「更新源」三档选择随软件更新统一归入「关于」页；老用户升级自动弹出一次本版更新说明。</li>
+          </ul>
+        </div>
+        <div class="cl-group">
+          <span class="cl-tag cl-tag-fixed">修复 Fixed</span>
+          <ul>
+            <li><strong>电脑端换账号后手机自动接续</strong>：不再卡在「等待桌面端确认…」，顶部横幅明确提示并支持一键「换账号重连」，同账号换设备身份自动接续。</li>
+            <li><strong>系统小窗（自由窗口）空白修复</strong>：原生侧推送 <code>captionBar</code> 顶栏高度并在根层钳制异常顶部安全区，同时显式声明 <code>resizeableActivity="true"</code>，与 ZPocket 高刷屏（90/120/144Hz）适配完整共存。</li>
+            <li><strong>应用内更新 GitHub 通道修正</strong>：将 GitHub Releases 更新检查仓库修正为 <code>nghqqa/zpocket</code>（并统一更新下载 <code>User-Agent</code>），确保选择 GitHub 通道或自动测速命中 GitHub 时能正常检测并下载 ZPocket 新版本。</li>
+          </ul>
+        </div>
+      </section>
+
       <!-- v1.8.2 -->
-      <section id="v1.8.2" class="guide-section cl-card cl-card-latest" data-era="independent">
+      <section id="v1.8.2" class="guide-section cl-card" data-era="independent">
         <div class="cl-head">
           <div class="cl-title-wrap">
             <h2 class="cl-ver">v1.8.2</h2>
-            <span class="cl-badge cl-badge-latest">LATEST</span>
             <span class="cl-date">2026-11-23</span>
           </div>
           <a href="https://github.com/nghqqa/zpocket/releases/tag/v1.8.2" target="_blank" rel="noopener" class="cl-rel-link">GitHub Release ↗</a>
