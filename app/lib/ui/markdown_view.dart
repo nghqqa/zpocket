@@ -27,7 +27,7 @@ String _encodeSegment(String s) => s.replaceAllMapped(_localLinkRe, (m) {
     });
 
 String _encodeLocalLinks(String data) {
-  // 围栏代码块内路径不做改写（内容保真）。行内码：P0 文件下载批
+  // 围栏代码块内路径不做改写（内容保真）。行内码：文件下载
   // （2026-11-13）把「形如工作区路径」的行内码转成绿色文件链接——
   // 点按走 onTapLink → 文件动作面板（预览/保存/复制）；非路径行内码
   // 原样保留。
@@ -106,7 +106,7 @@ class MarkdownView extends StatelessWidget {
           padding: styleSheet.codeblockPadding ?? const EdgeInsets.all(12),
         ),
       },
-      // 点链接的响应分两类（批4 反馈④，2026-10-23 用户拍板；P0 文件
+      // 点链接的响应分两类（批4 反馈④，2026-10-23 用户拍板；文件
       // 下载批 2026-11-13 二期把本地路径从「静默」升级为「文件动作」）：
       // - 本地文件路径：file 通道（stat/checkFilesExist/readFileRange）
       //   已打通——点按弹动作面板（预览/保存到手机/复制路径）。

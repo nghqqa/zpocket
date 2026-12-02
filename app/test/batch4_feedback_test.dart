@@ -311,7 +311,7 @@ void main() {
       ),
     );
     await tester.pump();
-    // 本地路径渲染为绿色链接文本（绿色=用户认可保留）。P0 文件下载批
+    // 本地路径渲染为绿色链接文本（绿色=用户认可保留）。文件下载
     // （2026-11-13）：点击路由 openWorkspacePathActions——未连接
     // workspace（无 conv）时存在性校验抛错被静默吞掉，可见行为仍=
     // 无 SnackBar/无异常，但路由已接入（此前是彻底的提前 return）。

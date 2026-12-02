@@ -2,7 +2,7 @@
 # 本地 check_public_apk.py 五断言的执行者=上传者——此 workflow 在
 # release published 事件独立复验（验签用公钥指纹，无任何私钥）。
 # 断言：①签名证书 SHA-256 == 官方指纹 ②SHA256SUMS 与资产逐一匹配
-# ③版本形态（zcode-pocket-<版本>-<abi>.apk + versionName 为纯 SemVer）
+# ③版本形态（zpocket-<版本>-<abi>.apk + versionName 为纯 SemVer）
 # ④HMS 零携带（agconnect/huawei 类扫描）。
 # workflow_dispatch=对已发布版本手动补跑（overlay 迁移后首例）。
 name: Release verify
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to verify (e.g. v1.0.6)'
+        description: 'Release tag to verify (e.g. v1.9.0)'
         required: true
 
 jobs:
@@ -52,7 +52,7 @@ jobs:
 
       - name: Verify APK signatures (official fingerprint)
         run: |
-          EXPECTED="2e079b31d61d3f6fbbc5aa4fc9ed0cb0d2787b4de7e558345b630a59c546b681"
+          EXPECTED="f9ffa6fa1caafbd55dd473260e4d624966575bb88d70da3f61c2b2d6b3fe0d7d"
           fail=0
           for apk in assets/*.apk; do
             DIGEST=$(apksigner verify --print-certs "$apk" | grep "SHA-256 digest" | head -1 | awk '{print $NF}')
@@ -64,7 +64,7 @@ jobs:
       - name: Verify SHA256SUMS
         run: |
           cd assets
-          sha256sum -c SHA256SUMS
+          sha256sum -c SHA256SUMS.txt
 
       - name: Scan for HMS artifacts
         run: |
@@ -82,7 +82,7 @@ jobs:
           fail=0
           for apk in assets/*.apk; do
             base=$(basename "$apk")
-            echo "$base" | grep -qE "^zcode-pocket-${VER//./\.}-(arm64-v8a|armeabi-v7a|x86_64)\.apk$" \
+            echo "$base" | grep -qE "^zpocket-${VER//./\.}-(arm64-v8a|armeabi-v7a|x86_64)\.apk$" \
               || { echo "::error::资产命名不符规范：$base"; fail=1; }
           done
           exit $fail

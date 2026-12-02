@@ -426,7 +426,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
         backgroundColor: context.colors.background,
         surfaceTintColor: Colors.transparent,
         title: Text(widget.title, translate: false, maxLines: 1, overflow: TextOverflow.ellipsis),
-        // P0 文件下载批：预览的 html 全文本就在内存（fileChanges 拼装），
+        // 文件下载：预览的 html 全文本就在内存（fileChanges 拼装），
         // 直接另存为 .html 到手机。
         actions: [
           IconButton(

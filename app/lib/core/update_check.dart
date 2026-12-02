@@ -12,7 +12,7 @@ import 'package:flutter/foundation.dart';
 
 const _kRepo = 'nghqqa/zpocket';
 
-/// ZPocket 自建更新清单（P0 文件下载批同期，2026-11-13）：HTTPS 静态
+/// ZPocket 自建更新清单（文件下载同期，2026-11-13）：HTTPS 静态
 /// JSON 放自有服务器/域名，格式
 /// `{"version":"1.0.6","notes":"…","assets":[{"name":"zpocket-1.0.6-
 /// arm64-v8a.apk","url":"https://…/zpocket-1.0.6-arm64-v8a.apk",

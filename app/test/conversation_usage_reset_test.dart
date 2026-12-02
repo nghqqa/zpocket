@@ -17,10 +17,10 @@ import 'package:zpocket/ui/conversation_page.dart';
 /// 官方的重置按钮"）。根因=状态点开卡只拉额度快照、从不拉重置机会
 /// （getCodingPlanResetStatus 只在「卡开着时切模型」才触发）→ 可用数
 /// 恒 0、重置行永不渲染（上游 v1.0.2 起的缺陷）。本文件锁：
-/// ①首次开卡即拉状态并出重置行 ②过期机会不计入 ③核销入参契约
-/// （FIVE_HOUR + 幂等键 <64 字符 + 套餐 scope）④仅 `used: true` 才报
-/// 成功并双刷额度与状态 ⑤核销在飞期间重复确认不二次发 RPC
-/// ⑥窄屏 320dp + en-US + 1.3x 字号零溢出、零缺译、按钮触控达标。
+/// (1)首次开卡即拉状态并出重置行 (2)过期机会不计入 (3)核销入参契约
+/// （FIVE_HOUR + 幂等键 <64 字符 + 套餐 scope）(4)仅 `used: true` 才报
+/// 成功并双刷额度与状态 (5)核销在飞期间重复确认不二次发 RPC
+/// (6)窄屏 320dp + en-US + 1.3x 字号零溢出、零缺译、按钮触控达标。
 
 /// 5 小时窗口额度（官方 TOKENS_LIMIT unit=3 number=5）快照。
 Map<String, dynamic> _entitlement(int nextResetMs) => {

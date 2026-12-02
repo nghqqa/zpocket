@@ -383,7 +383,7 @@ class MainActivity : FlutterActivity() {
                     "officialSignatureMatches" -> {
                         result.success(officialSignatureMatches())
                     }
-                    // P0 文件下载批二期（2026-11-13）：静默保存到公共
+                    // 文件下载二期（2026-11-13）：静默保存到公共
                     // Downloads/ZPocket/（批量保存不逐个弹 SAF）。API 29+
                     // 走 MediaStore.Downloads（无需权限）；24-28 需
                     // WRITE_EXTERNAL_STORAGE（Dart 侧先用 permission_handler

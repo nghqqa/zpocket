@@ -4623,7 +4623,7 @@ class _ConversationPageState extends State<ConversationPage> {
         mime == 'text/plain' &&
         (sourceKind == 'topic-history' || sourceKind == 'clipboard-text');
     // 视频/PDF 没有播放/渲染插件（协议读取返回原始字节，Image.memory 只会
-    // 显示「非图片附件」）：此前前置提示且不发起读取。P0 文件下载批
+    // 显示「非图片附件」）：此前前置提示且不发起读取。文件下载
     // （2026-11-13）：改为引导「保存到手机」——附件读取（≤32MB）走
     // SAF 另存为，系统应用接管查看。
     final previewable = mime.startsWith('image/') || isTextMaterial;
@@ -5098,7 +5098,7 @@ class _ConversationPageState extends State<ConversationPage> {
               style: _topBarActionStyle(),
               onSelected: (v) => _onTaskMenu(v),
               itemBuilder: (_) => [
-                // 评审 P2（2026-11-13）：菜单三分组——会话管理/运行视图/
+                // 评审优化（2026-11-13）：菜单三分组——会话管理/运行视图/
                 // 开发者；「后台工作 · N」补单位语义；「复制会话 ID」是
                 // 排障功能，降级到底部开发者组。
                 const PopupMenuItem(value: 'rename', child: Text('重命名')),

@@ -2890,7 +2890,7 @@ bool _hasHomeData(AppState app) =>
     app.projectTasks.isNotEmpty ||
     (app.taskList?.cards.isNotEmpty ?? false);
 
-/// P0 双横幅合并（2026-11-13）：_HomeStaleStrip 可见性的唯一事实源。
+/// 双横幅合并（2026-11-13）：_HomeStaleStrip 可见性的唯一事实源。
 /// _TaskList 内的 strip 分支与 _PhaseBanner 的 suppress 都引用本函数，
 /// 非在线但有上次内容时的首页提示条：不伪装实时，也给手动刷新入口。
 /// 文案只说「上次的内容」，结论交给顶部状态横幅（1.0.11 走查：两条

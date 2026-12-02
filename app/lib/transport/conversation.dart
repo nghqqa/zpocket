@@ -1669,7 +1669,7 @@ extension ConversationDraftRecheck on ConversationTransport {
       ._lastCommandIdBySession[ConversationTransport._pendingCreateSessionKey];
 }
 
-// P0 文件下载批（2026-11-13）：file 通道工作区文件字节下载。
+// 文件下载（2026-11-13）：file 通道工作区文件字节下载。
 const _wsFileChunkBytes = 1024 * 1024; // 服务端单次 clamp 上限（MAX_BINARY_READ_BYTES）
 const _wsFileTotalMaxBytes = 100 << 20; // 手机端下载总量上限
 
@@ -1740,7 +1740,7 @@ extension ConversationWorkspaceFiles on ConversationTransport {
   }
 
   /// 工作区文件字节下载。onProgress 每段回调 (received, total)；
-  /// cancelled 每段前询问（评审 P1：大文件下载可取消，弱网防重复触发）。
+  /// cancelled 每段前询问（评审加固：大文件下载可取消，弱网防重复触发）。
   Future<Uint8List> workspaceReadFileBytes(
     String relativePath, {
     void Function(int received, int total)? onProgress,

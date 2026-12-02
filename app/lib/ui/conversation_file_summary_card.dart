@@ -14,7 +14,7 @@ import 'file_preview.dart';
 import 'file_save.dart';
 import 'turn_model.dart';
 
-/// P0 评审修复（2026-11-13）：文件名提取须同时切正/反斜杠——Windows
+/// 评审修复（2026-11-13）：文件名提取须同时切正/反斜杠——Windows
 /// 路径 split('/') 切不开，标题会回退成整条截断路径（8 行同形不可辨识）。
 String _fileNameOf(String path) => path.split(RegExp(r'[\\/]')).last;
 
@@ -100,7 +100,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
   List<Map<String, dynamic>> get _items => widget.itemsByCard[_key] ?? const [];
   set _items(List<Map<String, dynamic>> v) => widget.itemsByCard[_key] = v;
 
-  // 评审 P1（2026-11-13）：批量保存进行中标记 + 单文件在途去重
+  // 评审修复（2026-11-13）：批量保存进行中标记 + 单文件在途去重
   // （弱网下重复点击会重复发起分段拉取，Riley 人偶红旗）。
   bool _batchSaving = false;
   final Set<String> _savingPaths = <String>{};
@@ -423,7 +423,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
               if (_open)
                 Container(
                   width: double.infinity,
-                  // 底部让位 72dp（评审 P2）：悬浮球常驻右下，末行的
+                  // 底部让位 72dp（评审优化）：悬浮球常驻右下，末行的
                   // 下载钮曾被其遮挡——留白后末行抬离 FAB 休眠区。
                   padding: const EdgeInsets.fromLTRB(8, 4, 8, 72),
                   decoration: BoxDecoration(
@@ -465,7 +465,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
                       : Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            // 评审 P1（2026-11-13）：批量保存——一轮
+                            // 评审优化（2026-11-13）：批量保存——一轮
                             // N 个产物逐个点 30dp 小钮过 N 次 SAF 是
                             // 效率灾难；一键静默写入 Downloads/ZPocket/。
                             if (_items.isNotEmpty)
@@ -504,7 +504,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
                                 // 对抗审查 3a-6：点行落在该文件（此前打开整轮
                                 // 列表不定位，导航语义断裂）。
                                 onTap: () => _openViewer(item: item),
-                                // P0 文件下载批：长按行=保存到手机。
+                                // 文件下载：长按行=保存到手机。
                                 onLongPress: () =>
                                     unawaited(_saveItemToPhone(item)),
                                 child: Padding(
@@ -535,7 +535,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            // P0 评审修复（2026-11-13）：
+                                            // 评审修复（2026-11-13）：
                                             // split('/') 切不开 Windows
                                             // 反斜杠路径——标题回退成整条
                                             // 截断路径，8 行不可辨识。改双
@@ -598,10 +598,10 @@ class FileSummaryCardState extends State<FileSummaryCard> {
                                           ],
                                         ),
                                       ),
-                                      // P0 文件下载批反馈（2026-11-13）：
+                                      // 文件下载反馈（2026-11-13）：
                                       // 长按不够可发现——行尾加显式下载钮
                                       // （与长按同一动作）。触控目标
-                                      // ≥44dp（评审 P1：30dp 低于安卓
+                                      // ≥44dp（评审建议：30dp 低于安卓
                                       // 下限且会话页不在守卫范围）。
                                       IconButton(
                                         key: ValueKey(
@@ -666,8 +666,8 @@ class FileSummaryCardState extends State<FileSummaryCard> {
     );
   }
 
-  /// P0 文件下载批：行内产物保存到手机——file 通道分段拉取字节后走
-  /// SAF 另存为。评审 P2 修复（2026-11-13）：拉取期复用批量进度对话框
+  /// 文件下载：行内产物保存到手机——file 通道分段拉取字节后走
+  /// SAF 另存为。评审修复（2026-11-13）：拉取期复用批量进度对话框
   /// （total=1）+ 可取消——弱网下不再 1 秒提示后静默长等。
   Future<void> _saveItemToPhone(Map<String, dynamic> item) async {
     final path = '${item['path']}';
@@ -747,7 +747,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
     }
   }
 
-  /// 评审 P1（2026-11-13）：批量保存——静默写入公共
+  /// 评审优化（2026-11-13）：批量保存——静默写入公共
   /// Downloads/ZPocket/（不逐个弹 SAF），进度对话框（整批+当前文件）
   /// 可取消。取消=中止后续文件，已保存的保留。
   Future<void> _saveAllToPhone() async {
