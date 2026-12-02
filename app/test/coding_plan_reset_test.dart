@@ -11,6 +11,7 @@ void main() {
 
   group('parseCodingPlanResetStatus（通道 camelCase 快照）', () {
     test('两类机会解析；形状不符按空处理', () {
+      // 显式传 now：钉死时钟，防用例随真实时间漂移把样本滤成「已过期」。
       final s = CodingPlanResetStatus.parse({
         'availableFiveHourResets': [
           {'expireAt': 1800000100000},
@@ -21,7 +22,7 @@ void main() {
         ],
         'latestFiveHourResetHistory': null,
         'hasUnreadHistory': false,
-      });
+      }, now: now);
       expect(s.fiveHourCount, 2);
       expect(s.weekCount, 1);
       expect(s.totalCount, 3);
@@ -32,11 +33,93 @@ void main() {
       for (final bad in [
         <String, dynamic>{},
         {'availableFiveHourResets': 'oops'},
-        {'availableFiveHourResets': [null, 42, {}]},
+        {
+          'availableFiveHourResets': [null, 42, {}],
+        },
       ]) {
-        final s = CodingPlanResetStatus.parse(bad);
+        final s = CodingPlanResetStatus.parse(bad, now: now);
         expect(s.hasAny, isFalse, reason: '载荷 $bad');
       }
+    });
+
+    group('过期机会过滤（官方 expireAt > now 同构）', () {
+      final nowMs = now.millisecondsSinceEpoch;
+
+      test('全过期 → hasAny 为假、两类计数归零、soonestExpireAt 为 null', () {
+        final s = CodingPlanResetStatus.parse({
+          'availableFiveHourResets': [
+            {'expireAt': nowMs - 1},
+            {'expireAt': nowMs - 3600 * 1000},
+          ],
+          'availableWeekResets': [
+            {'expireAt': nowMs - 86400 * 1000},
+          ],
+        }, now: now);
+        expect(s.fiveHourCount, 0);
+        expect(s.weekCount, 0);
+        expect(s.hasAny, isFalse);
+        expect(s.soonestExpireAt, isNull);
+      });
+
+      test('混合：仅保留未过期项，顺序保持、soonest 取幸存项最早者', () {
+        final s = CodingPlanResetStatus.parse({
+          'availableFiveHourResets': [
+            {'expireAt': nowMs - 1},
+            {'expireAt': nowMs + 90 * 1000},
+            {'expireAt': nowMs + 3600 * 1000},
+          ],
+          'availableWeekResets': [
+            {'expireAt': nowMs + 86400 * 1000},
+            {'expireAt': nowMs - 1},
+          ],
+        }, now: now);
+        expect(s.fiveHourExpireAts, [nowMs + 90 * 1000, nowMs + 3600 * 1000]);
+        expect(s.weekExpireAts, [nowMs + 86400 * 1000]);
+        expect(s.hasAny, isTrue);
+        expect(s.soonestExpireAt, nowMs + 90 * 1000);
+      });
+
+      test('边界：expireAt == now 视为过期，now + 1ms 保留', () {
+        final s = CodingPlanResetStatus.parse({
+          'availableFiveHourResets': [
+            {'expireAt': nowMs},
+          ],
+          'availableWeekResets': [
+            {'expireAt': nowMs + 1},
+          ],
+        }, now: now);
+        expect(s.fiveHourCount, 0, reason: '等于 now 即过期（官方严格大于）');
+        expect(s.weekCount, 1);
+      });
+
+      test('单类全过期、另一类有幸存 → hasAny 仍真且只数幸存类', () {
+        final s = CodingPlanResetStatus.parse({
+          'availableFiveHourResets': [
+            {'expireAt': nowMs - 1},
+          ],
+          'availableWeekResets': [
+            {'expireAt': nowMs + 60 * 1000},
+          ],
+        }, now: now);
+        expect(s.fiveHourCount, 0);
+        expect(s.weekCount, 1);
+        expect(s.hasAny, isTrue);
+      });
+
+      test('缺省 now 取真实时钟：远未来样本存活、远古样本被滤', () {
+        final s = CodingPlanResetStatus.parse({
+          'availableFiveHourResets': [
+            {'expireAt': nowMs + 365 * 86400 * 1000},
+            {'expireAt': 1},
+          ],
+          'availableWeekResets': [
+            {'expireAt': double.nan},
+            {'expireAt': double.infinity},
+          ],
+        });
+        expect(s.fiveHourCount, 1);
+        expect(s.weekCount, 0, reason: 'NaN/∞ 非有限数按形状不符剔除，不抛');
+      });
     });
   });
 

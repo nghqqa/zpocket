@@ -103,6 +103,7 @@
             <li><strong>已保存工作流一键启动</strong>：任务主页菜单新增「已保存工作流」入口，支持浏览当前项目与全局工作流并直接或填参启动。</li>
             <li><strong>项目顺序跟随桌面端</strong>：项目页签默认按桌面端侧栏顺序同步排列，支持自定义拖动及「恢复跟随桌面」复位。</li>
             <li><strong>设置页四组重构与升级「更新说明」弹层</strong>：设置页精简为「账号与功能 / 通用 / 安全 / 关于」四组，保留 ZPocket「已保存产物中心」入口并将「更新源」三档选择随软件更新统一归入「关于」页；老用户升级自动弹出一次本版更新说明。</li>
+            <li><strong>首页「用量速览」5 小时额度重置</strong>：在线官方 GLM Coding Plan 卡片新增 5 小时额度重置入口（单/多账号按各自连接与来源隔离），支持二次确认核销并就地刷新额度与缓存。</li>
           </ul>
         </div>
         <div class="cl-group">
@@ -111,6 +112,13 @@
             <li><strong>电脑端换账号后手机自动接续</strong>：不再卡在「等待桌面端确认…」，顶部横幅明确提示并支持一键「换账号重连」，同账号换设备身份自动接续。</li>
             <li><strong>系统小窗（自由窗口）空白修复</strong>：原生侧推送 <code>captionBar</code> 顶栏高度并在根层钳制异常顶部安全区，同时显式声明 <code>resizeableActivity="true"</code>，与 ZPocket 高刷屏（90/120/144Hz）适配完整共存。</li>
             <li><strong>应用内更新 GitHub 通道修正</strong>：将 GitHub Releases 更新检查仓库修正为 <code>nghqqa/zpocket</code>（并统一更新下载 <code>User-Agent</code>），确保选择 GitHub 通道或自动测速命中 GitHub 时能正常检测并下载 ZPocket 新版本。</li>
+            <li><strong>会话页用量详情卡重置入口修复</strong>：首次点开用量详情卡即拉取重置状态并过滤已过期机会，切换套餐同步清理重置缓存，仅在服务端返回 <code>used: true</code> 时提示成功并刷新；同步修复窄屏溢出与按钮 48dp 触控区。</li>
+          </ul>
+        </div>
+        <div class="cl-group">
+          <span class="cl-tag cl-tag-improved">优化 Improved</span>
+          <ul>
+            <li><strong>订阅用量页重置徽标响应优化</strong>：重置状态查询先行立即显示徽标，重置机会申领并发执行且不阻塞，补充 <code>[usage-reset]</code> 诊断日志。</li>
           </ul>
         </div>
       </section>

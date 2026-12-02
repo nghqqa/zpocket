@@ -493,8 +493,12 @@ class _UsagePageState extends State<UsagePage>
     'accountAccess': _accountAccess,
   };
 
-  /// 重置额度礼包：申领（开页一次，10min 节流）→ 状态（60s TTL）。
-  /// 两步都失败静默——礼包是增益面，不出错误页不扰套餐主内容。
+  /// 重置额度礼包：状态先行（立即渲染徽标）+ 申领并行（10min 节流）。
+  /// 此前「先 await 申领再查状态」串行——申领 15s 超时会把徽标首现
+  /// 最多拖慢 15s；现两路并发，申领若发放了新机会（granted）再补刷
+  /// 一次状态。两步都失败静默——礼包是增益面，不出错误页不扰套餐主
+  /// 内容；但 debugPrint 留痕（`[usage-reset]` 前缀，三入口统一）供
+  /// 真机 logcat 区分「没机会」与「请求失败」。
   Future<void> _loadResetStatus(
     BridgeSession bridge, {
     required bool force,
@@ -505,41 +509,76 @@ class _UsagePageState extends State<UsagePage>
         now.difference(_resetLoadedAt!) < _resetCacheTtl) {
       return;
     }
-    if (_opportunityAskedAt == null ||
-        now.difference(_opportunityAskedAt!) >= const Duration(minutes: 10)) {
-      try {
-        await bridge.channels.call(
-          Channels.usageStats,
-          'requestCodingPlanResetOpportunity',
-          [
-            {
-              ..._resetScope,
-              'idempotencyKey': createResetIdempotencyKey(Random(), now),
-            },
-          ],
-          timeout: const Duration(seconds: 15),
-        );
-        // 成功后才吃掉 10min 节流——请求发出前置位时，
-        // 瞬时失败（超时/断连）也会错过整个礼品窗；服务端本有 next_try_at
-        // 冷却兜底，失败重发无害。
-        _opportunityAskedAt = DateTime.now();
-      } catch (_) {}
-    }
+    // 快照代际：切档/强刷后旧代际的在飞响应整体丢弃（与 _planGeneration
+    // 同理）；scope 取一次快照，三路 RPC 同源不漂移。
+    final gen = _planGeneration;
+    final scope = _resetScope;
+    unawaited(_requestResetOpportunity(bridge, scope, gen));
+    await _fetchResetStatus(bridge, scope, gen);
+  }
+
+  /// 查重置机会快照并落徽标；失败静默留痕。
+  Future<void> _fetchResetStatus(
+    BridgeSession bridge,
+    Map<String, dynamic> scope,
+    int gen,
+  ) async {
     try {
       final res = await bridge.channels.call(
         Channels.usageStats,
         'getCodingPlanResetStatus',
-        [_resetScope],
+        [scope],
         timeout: const Duration(seconds: 15),
       );
-      if (!mounted) return;
+      if (!mounted || gen != _planGeneration) return;
       setState(() {
         _resetStatus = res is Map
-            ? CodingPlanResetStatus.parse(res.cast<String, dynamic>())
+            ? CodingPlanResetStatus.parse(
+                res.cast<String, dynamic>(),
+                now: DateTime.now(),
+              )
             : null;
         _resetLoadedAt = DateTime.now();
       });
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[usage-reset] usage_page status failed: $e');
+    }
+  }
+
+  /// 申领重置机会（10min 节流；成功才吃掉节流窗）。发放了新机会
+  /// （granted）时补刷一次状态，让徽标立即出现。失败静默留痕。
+  Future<void> _requestResetOpportunity(
+    BridgeSession bridge,
+    Map<String, dynamic> scope,
+    int gen,
+  ) async {
+    final now = DateTime.now();
+    if (_opportunityAskedAt != null &&
+        now.difference(_opportunityAskedAt!) < const Duration(minutes: 10)) {
+      return;
+    }
+    try {
+      final res = await bridge.channels.call(
+        Channels.usageStats,
+        'requestCodingPlanResetOpportunity',
+        [
+          {
+            ...scope,
+            'idempotencyKey': createResetIdempotencyKey(Random(), now),
+          },
+        ],
+        timeout: const Duration(seconds: 15),
+      );
+      // 成功后才吃掉 10min 节流——请求发出前置位时，
+      // 瞬时失败（超时/断连）也会错过整个礼品窗；服务端本有 next_try_at
+      // 冷却兜底，失败重发无害。
+      _opportunityAskedAt = DateTime.now();
+      if (res is Map && res['granted'] == true) {
+        await _fetchResetStatus(bridge, scope, gen);
+      }
+    } catch (e) {
+      debugPrint('[usage-reset] usage_page opportunity failed: $e');
+    }
   }
 
   /// 使用一次重置（官方 useCodingPlanReset：幂等键防重，resetType 二值）。

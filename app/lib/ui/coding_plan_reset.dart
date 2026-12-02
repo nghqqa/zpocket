@@ -39,14 +39,30 @@ class CodingPlanResetStatus {
   /// （usageStatsService 透传 provider 的 camel 快照）：键为
   /// availableFiveHourResets/availableWeekResets，元素 {expireAt: ms}。
   /// 形状不符按空处理（徽标不显示，比崩溃诚实）。历史/未读位 v1 不消费。
-  static CodingPlanResetStatus parse(Map<String, dynamic> data) {
+  ///
+  /// 过期过滤（官方 codingPlanQuotaReset 机会筛选同构：仅保留
+  /// `expireAt > now`，等于 now 视为过期）：服务端 /status 会原样带回已
+  /// 过期机会，桌面端展示前剔除——手机端三入口（会话页用量卡/用量速览
+  /// 弹层/订阅用量页）共用本解析，不滤会把过期机会当可用（徽标显示
+  /// 「剩余 0 秒」、核销必失败）。`now` 可注入供测试钉时钟。
+  static CodingPlanResetStatus parse(
+    Map<String, dynamic> data, {
+    DateTime? now,
+  }) {
+    final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
     List<int> expireAts(String key) {
       final raw = data[key];
       if (raw is! List) return const [];
-      return [
-        for (final e in raw)
-          if (e is Map && e['expireAt'] is num) (e['expireAt'] as num).toInt(),
-      ];
+      final out = <int>[];
+      for (final e in raw) {
+        if (e is! Map) continue;
+        final expireAt = e['expireAt'];
+        // 非有限数（NaN/∞）toInt 会抛——官方 Number.isFinite 同款守卫。
+        if (expireAt is! num || !expireAt.isFinite) continue;
+        final ms = expireAt.toInt();
+        if (ms > nowMs) out.add(ms);
+      }
+      return out;
     }
 
     return CodingPlanResetStatus(

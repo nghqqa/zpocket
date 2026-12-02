@@ -52,6 +52,7 @@ import 'conversation_turn_view.dart';
 import 'conversation_file_summary_card.dart';
 import 'conversation_message_cells.dart';
 import 'conversation_composer_meta.dart';
+import 'coding_plan_reset.dart';
 import 'conversation_queue_strip.dart';
 import 'conversation_search.dart';
 import 'conversation_view_store.dart';
@@ -568,6 +569,18 @@ class _ConversationPageState extends State<ConversationPage> {
   final Set<String> _quotaShownKeys = {};
   bool _entLoading = false;
   Map<String, dynamic>? _resetStatusCache;
+
+  /// 重置机会加载态（防重入）与请求代际：切档/核销后，旧代际在飞
+  /// 响应按代际号丢弃，不得落到新档的卡片上。
+  bool _resetLoading = false;
+  int _resetGen = 0;
+
+  /// 核销 busy 锁：确认后 RPC 在飞最长 30s，期间重复点击不得二次核销。
+  bool _resetBusy = false;
+
+  /// 申领机会（requestCodingPlanResetOpportunity）10 分钟节流时间戳；
+  /// 成功后才置位——瞬时失败不吃掉节流窗（服务端另有 next_try_at 兜底）。
+  DateTime? _resetOpportunityAskedAt;
 
   /// 构成明细缓存（sessionId → 最近一份非空 breakdown）：官方协议
   /// conflation 值未变不下发——用户拍板「一直展示」，缺发时用上次数据。
@@ -3772,6 +3785,12 @@ class _ConversationPageState extends State<ConversationPage> {
     if (_usageCardOpen && _entCache == null && !_entLoading) {
       _loadEntitlement();
     }
+    // 开卡同步拉重置机会：此前只在「卡开着时切模型」才拉，日常开卡
+    // 可用数恒为 0 → 卡内「重置5小时额度」行永不渲染（上游 v1.0.2 起
+    // 的缺陷，2026-12-02 用户："手机端看不到重置按钮"）。
+    if (_usageCardOpen && _resetStatusCache == null && !_resetLoading) {
+      _loadResetStatus();
+    }
   }
 
   /// 用户反馈：模型/套餐切换后额度卡自动刷新（不等手动关/开）。
@@ -3780,6 +3799,11 @@ class _ConversationPageState extends State<ConversationPage> {
     // 验收#2：无论卡开关都作废旧档缓存——卡关时不清会让下次
     // 开卡复用旧档快照（toggleUsageCard 的档位比对是双保险）。
     _entCache = null;
+    // 重置机会缓存同步作废（含在飞请求）：只清额度不清它，卡关期间
+    // 切档再开卡会吃上一档的机会数。
+    _resetStatusCache = null;
+    _resetGen++;
+    _resetLoading = false;
     if (_usageCardOpen) {
       _loadEntitlement();
       _loadResetStatus();
@@ -3809,15 +3833,65 @@ class _ConversationPageState extends State<ConversationPage> {
     return res is Map ? res.cast<String, dynamic>() : null;
   }
 
+  /// 重置机会加载：仅有 bridge 且非加载中时请求。失败静默降级不扰
+  /// 主卡，但 debugPrint 留痕供真机 logcat 定位（三入口统一
+  /// `[usage-reset]` 前缀）。申领机会与查状态并发——申领 15s 超时绝不
+  /// 阻塞状态返回；申领若发放了新机会再补刷一次状态。
   Future<void> _loadResetStatus() async {
+    if (AppStateScope.of(context).bridge == null || _resetLoading) return;
+    final gen = ++_resetGen;
+    setState(() => _resetLoading = true);
+    unawaited(
+      _requestResetOpportunity().then((granted) async {
+        if (!granted || !mounted || gen != _resetGen) return;
+        try {
+          final s = await _callReset('getCodingPlanResetStatus', const {});
+          if (mounted && gen == _resetGen) {
+            setState(() => _resetStatusCache = s);
+          }
+        } catch (e) {
+          debugPrint('[usage-reset] conversation refresh failed: $e');
+        }
+      }),
+    );
     try {
       final s = await _callReset('getCodingPlanResetStatus', const {});
-      if (mounted) setState(() => _resetStatusCache = s);
-    } catch (_) {}
+      if (mounted && gen == _resetGen) setState(() => _resetStatusCache = s);
+    } catch (e) {
+      debugPrint('[usage-reset] conversation load failed: $e');
+    } finally {
+      if (mounted && gen == _resetGen) setState(() => _resetLoading = false);
+    }
   }
 
-  /// 核销一次 5 小时重置（确认后调用；成功后双刷新）。
+  /// 申领重置机会（10 分钟节流；成功才吃掉节流窗）。返回是否发放了
+  /// 新机会（granted）——调用方据此补刷状态。任何失败静默返回 false。
+  Future<bool> _requestResetOpportunity() async {
+    final now = DateTime.now();
+    final askedAt = _resetOpportunityAskedAt;
+    if (askedAt != null &&
+        now.difference(askedAt) < const Duration(minutes: 10)) {
+      return false;
+    }
+    try {
+      final res = await _callReset('requestCodingPlanResetOpportunity', {
+        'idempotencyKey': createResetIdempotencyKey(math.Random(), now),
+      });
+      _resetOpportunityAskedAt = DateTime.now();
+      // `_callReset` 已把非 Map 归一为 null——判空即提升类型（`is Map`
+      // 对 `Map<String, dynamic>?` 不做类型提升，反而编译红）。
+      return res != null && res['granted'] == true;
+    } catch (e) {
+      debugPrint('[usage-reset] conversation opportunity failed: $e');
+      return false;
+    }
+  }
+
+  /// 核销一次 5 小时重置（确认后调用；成功后双刷）。busy 锁防重复
+  /// 核销；仅服务端回 `used: true` 才报成功，否则提示失败——此前不
+  /// 校验返回值，核销被拒也报「已重置」。
   Future<void> _useReset(String resetType) async {
+    if (_resetBusy) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -3835,28 +3909,43 @@ class _ConversationPageState extends State<ConversationPage> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted || _resetBusy) return;
     final messenger = ScaffoldMessenger.of(context);
+    setState(() => _resetBusy = true);
     try {
-      await _callReset('useCodingPlanReset', {
-        'idempotencyKey':
-            'pocket-${DateTime.now().millisecondsSinceEpoch}-'
-            '${_sessionId ?? 'draft'}',
+      final res = await _callReset('useCodingPlanReset', {
+        // 官方 createIdempotencyKey 同构（UUIDv4 形态 + 时间戳后缀，
+        // 64 字符上限内）。
+        'idempotencyKey': createResetIdempotencyKey(
+          math.Random(),
+          DateTime.now(),
+        ),
         'resetType': resetType,
       });
-      messenger.showSnackBar(const SnackBar(content: Text('已重置，额度刷新中')));
+      final used = res != null && res['used'] == true;
       // 30s RPC 窗口内退页——旧无守卫的 setState 抛
       // dispose 异常被 catch 捕获，误报「重置失败：setState() called
       // after dispose()」（核销其实已成功）。
       if (!mounted) return;
+      if (!used) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('重置失败，请重试')),
+        );
+        return;
+      }
+      messenger.showSnackBar(const SnackBar(content: Text('已重置，额度刷新中')));
       setState(() {
         _entCache = null;
         _resetStatusCache = null;
+        // 作废在飞的重置状态请求（可能是核销前的旧快照）。
+        _resetGen++;
+        _resetLoading = false;
       });
-      await _loadEntitlement();
-      await _loadResetStatus();
+      await Future.wait([_loadEntitlement(), _loadResetStatus()]);
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('重置失败：$e')));
+    } finally {
+      if (mounted) setState(() => _resetBusy = false);
     }
   }
 

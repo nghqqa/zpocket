@@ -35,6 +35,15 @@ class _ScriptedChannel extends ChannelClient {
   /// 挂起 useCodingPlanReset 的回复（重置礼包在飞窗口测试用）。
   Completer<dynamic>? useResetPending;
 
+  /// 挂起 requestCodingPlanResetOpportunity 的回复（申领不阻塞徽标
+  /// 首现测试用）。
+  Completer<dynamic>? opportunityPending;
+
+  /// 各方法调用次数（申领节流 / granted 补刷断言用）。
+  final List<String> methods = [];
+
+  int count(String method) => methods.where((m) => m == method).length;
+
   Map<String, dynamic> get appPayload => {
     'summary': {'totalTokens': 100, 'activeDays': 2},
     'heatmap': <String, dynamic>{},
@@ -47,6 +56,7 @@ class _ScriptedChannel extends ChannelClient {
     List<Object?> args, {
     Duration timeout = const Duration(seconds: 30),
   }) async {
+    methods.add(method);
     switch (method) {
       case 'getCodingPlanUsageSnapshot':
         if (!cpHealthy) throw Exception('usage rpc down');
@@ -60,6 +70,10 @@ class _ScriptedChannel extends ChannelClient {
         return appPayload;
       case 'getCodingPlanResetStatus':
         return resetStatus ?? <String, dynamic>{};
+      case 'requestCodingPlanResetOpportunity':
+        final pending = opportunityPending;
+        if (pending != null) return pending.future;
+        return {'granted': false, 'nextTryAt': null};
       case 'useCodingPlanReset':
         final pending = useResetPending;
         if (pending != null) return pending.future;
@@ -119,6 +133,7 @@ void main() {
     bool cpHealthy = true,
     bool appHealthy = true,
     Map<String, dynamic>? resetStatus,
+    Completer<dynamic>? opportunityPending,
   }) async {
     // 图表节在 ListView 懒构建视口之下：调高测试表面让全部子项构建。
     await tester.binding.setSurfaceSize(const Size(412, 2400));
@@ -130,6 +145,8 @@ void main() {
     final app = _H15UsageApp(cpHealthy: cpHealthy);
     (app.bridge!.channels as _ScriptedChannel).appHealthy = appHealthy;
     (app.bridge!.channels as _ScriptedChannel).resetStatus = resetStatus;
+    (app.bridge!.channels as _ScriptedChannel).opportunityPending =
+        opportunityPending;
     await tester.pumpWidget(
       AppStateScope(
         app: app,
@@ -380,5 +397,68 @@ void main() {
     expect(find.text('可重置额度'), findsNothing, reason: '弹层应已收起');
     expect(find.text('open-usage'), findsNothing, reason: '不得弹穿回来源页');
     expect(find.textContaining('重置成功'), findsOneWidget);
+  });
+
+  // ── 状态先行 + 申领并发（2026-12-02 可诊断性/响应加固）────────────
+  // 修复前「先 await 申领再查状态」串行：申领 15s 超时把徽标首现拖慢
+  // 最多 15s，且两处 catch 全空——真机上「徽标没出来」无法区分没机会
+  // 还是请求失败。现在状态查询先行、申领并行，granted 后补刷一次。
+
+  testWidgets('申领挂起不拖慢徽标首现；granted 后补刷一次且申领仍 10min 节流', (
+    tester,
+  ) async {
+    final pending = Completer<dynamic>();
+    final channel = await pumpPage(
+      tester,
+      resetStatus: {
+        'availableFiveHourResets': [
+          {
+            'expireAt': DateTime.now()
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+          },
+        ],
+      },
+      opportunityPending: pending,
+    );
+    // 申领仍未回复（模拟 15s 超时窗口内）：徽标已随状态查询先出。
+    expect(find.byKey(const ValueKey('reset-opportunity-badge')), findsOneWidget,
+        reason: '修复前：先 await 申领再查状态，徽标首现被拖到申领超时之后');
+    expect(channel.count('getCodingPlanResetStatus'), 1);
+    expect(channel.count('requestCodingPlanResetOpportunity'), 1);
+
+    // 申领发放了新机会 → 补刷一次状态；期间不重复申领（10min 节流）。
+    pending.complete({'granted': true, 'nextTryAt': null});
+    await settle(tester);
+    expect(channel.count('getCodingPlanResetStatus'), 2, reason: 'granted 后补刷');
+    expect(channel.count('requestCodingPlanResetOpportunity'), 1);
+    expect(find.byKey(const ValueKey('reset-opportunity-badge')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('申领未发放（granted:false）不补刷；机会全过期不出徽标', (tester) async {
+    final pending = Completer<dynamic>();
+    final channel = await pumpPage(
+      tester,
+      resetStatus: {
+        'availableFiveHourResets': [
+          {
+            'expireAt': DateTime.now()
+                .subtract(const Duration(minutes: 5))
+                .millisecondsSinceEpoch,
+          },
+        ],
+      },
+      opportunityPending: pending,
+    );
+    expect(find.byKey(const ValueKey('reset-opportunity-badge')), findsNothing,
+        reason: '过期机会不计入（官方 expireAt > now 同构）');
+    expect(channel.count('getCodingPlanResetStatus'), 1);
+
+    pending.complete({'granted': false, 'nextTryAt': null});
+    await settle(tester);
+    expect(channel.count('getCodingPlanResetStatus'), 1, reason: '未发放不补刷');
+    expect(find.byKey(const ValueKey('reset-opportunity-badge')), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

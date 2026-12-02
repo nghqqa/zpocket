@@ -9,6 +9,7 @@ import '../core/theme.dart';
 import '../core/usage_format.dart';
 import '../state/app_state_scope.dart';
 import '../transport/conversation.dart';
+import 'coding_plan_reset.dart';
 import 'conversation_composer.dart';
 
 class ContextDetailsCard extends StatelessWidget {
@@ -128,9 +129,12 @@ class ContextDetailsCard extends StatelessWidget {
             ),
           ]
           ..removeWhere((c) => c.limit == null);
-    // 重置机会（官方 getCodingPlanResetStatus；FIVE_HOUR 与徽标展示对齐）
-    final resetAvail =
-        listOf(resetStatus?['availableFiveHourResets'])?.length ?? 0;
+    // 重置机会（官方 getCodingPlanResetStatus；FIVE_HOUR 与徽标展示对齐）。
+    // 走公共解析过滤已过期机会：服务端 /status 会带回过期项，桌面端
+    // 展示前剔除（expireAt > now），不过滤会把过期机会当可用。
+    final resetAvail = CodingPlanResetStatus.parse(
+      resetStatus ?? const <String, dynamic>{},
+    ).fiveHourCount;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
@@ -359,29 +363,38 @@ class ContextDetailsCard extends StatelessWidget {
                   ),
                 ),
               ],
-              // 重置额度（桌面同款徽标语义：可用次数 + 核销按钮）
+              // 重置额度（桌面同款徽标语义：可用次数 + 核销按钮）。
+              // Wrap 而非 Row：窄屏大字号（320dp/1.3x/en-US）下按钮
+              // 200dp+，与计数同排必整行溢出——该行此前因开卡不拉状态
+              // 从未显示，缺陷一直被掩盖。放得下时同排两端对齐，放不下
+              // 按钮自动换到下一行。
               if (resetAvail > 0 && onUseReset != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 10),
-                  child: Row(
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 2,
                     children: [
-                      Expanded(
-                        child: Text(
-                          '${tr('🎁 可重置额度')} ×$resetAvail',
-                          style: TextStyle(
-                            fontSize: AppType.uiSm,
-                            color: context.colors.interactionAskForeground,
-                          ),
+                      Text(
+                        '${tr('🎁 可重置额度')} ×$resetAvail',
+                        style: TextStyle(
+                          fontSize: AppType.uiSm,
+                          color: context.colors.interactionAskForeground,
                         ),
                       ),
                       TextButton.icon(
+                        key: const ValueKey('usage-card-reset'),
                         onPressed: () => onUseReset!('FIVE_HOUR'),
                         icon: const Icon(Icons.replay, size: 14),
                         label: Text(tr('重置5小时额度')),
                         style: TextButton.styleFrom(
                           foregroundColor:
                               context.colors.interactionAskForeground,
-                          visualDensity: VisualDensity.compact,
+                          // 触控纪律（design_guard 口径）：命中区短边 ≥48dp，
+                          // 不用 compact 密度压缩。
+                          minimumSize: const Size(64, 48),
                         ),
                       ),
                     ],

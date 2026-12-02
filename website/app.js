@@ -2,25 +2,25 @@
   const RELEASE_DATA = {
     version: '1.9.0',
     notes:
-      '上游同步与 ZCode 4.0/4.1 兼容：新增同账号多电脑首页汇总、账号与电脑连线图、福利中心与手机端直领、首页用量速览与外部额度查询、已保存工作流一键启动；修复电脑换账号自动接续、系统小窗白屏与 GitHub 更新源地址',
+      '上游同步与 ZCode 4.0/4.1 兼容：新增同账号多电脑首页汇总、账号与电脑连线图、福利中心与手机端直领、首页用量速览（含 5 小时额度重置与外部额度查询）、已保存工作流一键启动；修复会话页重置入口、电脑换账号自动接续、系统小窗白屏与 GitHub 更新源地址',
     assets: {
       'arm64-v8a': {
         name: 'zpocket-1.9.0-arm64-v8a.apk',
-        size: '32.8 MB',
+        size: '32.9 MB',
         url: 'https://nghqqa.cn/updates/zpocket-1.9.0-arm64-v8a.apk',
-        sha256: '3f8134870eb9f76cab7e70952f16cf520f7c8a36108dd44d25a8dacd8f0de143',
+        sha256: 'bda02e88145b0875ac1960c4768c70c1aeb6e2a32af7bc14236c0bee5d4ee1f7',
       },
       'armeabi-v7a': {
         name: 'zpocket-1.9.0-armeabi-v7a.apk',
         size: '29.6 MB',
         url: 'https://nghqqa.cn/updates/zpocket-1.9.0-armeabi-v7a.apk',
-        sha256: 'dbfc70839e2f425f0d322bc99c65b5919b1917ecbe0bd8a46f5ee1dc84ffecbb',
+        sha256: '62a85a09133ffc5883a8757e278990bc110c218961c18b7944a970835c2a71cc',
       },
       x86_64: {
         name: 'zpocket-1.9.0-x86_64.apk',
         size: '35.4 MB',
         url: 'https://nghqqa.cn/updates/zpocket-1.9.0-x86_64.apk',
-        sha256: 'c75dffc68d23f7fb3593097f627e0b5df3921f6b763dad2a17378e0d7a92fd24',
+        sha256: 'cb28da7f8e837774273caceaa1bfae30e41ed96f54e474320f70377dfbd45f63',
       },
     },
   };

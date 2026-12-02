@@ -25,6 +25,7 @@ import '../state/app_state.dart';
 import '../state/app_state_scope.dart';
 import '../transport/channel_client.dart';
 import '../transport/z_transport.dart';
+import 'coding_plan_reset.dart';
 import 'usage_page.dart';
 
 /// 打开首页「用量速览」弹层。
@@ -69,6 +70,7 @@ class _AccountCodingSlot {
     this.family = 'bigmodel',
     this.isOnline = false,
     this.quietOffline = false,
+    this.resetStatus,
   });
 
   final bool loading;
@@ -79,6 +81,9 @@ class _AccountCodingSlot {
   final String family;
   final bool isOnline;
   final bool quietOffline;
+
+  /// 该账号的官方 5 小时重置状态（归属本 slot，绝不串到别的账号）。
+  final CodingPlanResetStatus? resetStatus;
 }
 
 class _AccountStartSlot {
@@ -150,6 +155,21 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
   String _codingFamily = 'bigmodel';
   String? _manualCodingFamily;
   int _codingGen = 0;
+
+  // 单账号官方 5 小时重置状态（多账号在 _AccountCodingSlot.resetStatus）。
+  // _codingResetGen 绑定写入时的 _codingGen：新一轮加载（切账号/切来源/
+  // 刷新）代际递增期间旧状态不可见，杜绝旧账号的重置入口串到新卡片上。
+  CodingPlanResetStatus? _codingResetStatus;
+  int _codingResetGen = -1;
+
+  // 机会申领节流：key = accountId|family|bridge；成功才记录时间戳
+  // （失败不吃掉节流窗），在飞请求同样抑制重发——挂起中的申领不能让
+  // 每次刷新都打一遍。
+  final Map<String, DateTime> _resetOpportunityAskedAt = {};
+  final Set<String> _resetOpportunityInFlight = {};
+
+  // 核销在飞锁：确认框「取消/重置」双禁用防双发与路由弹穿（usage_page 同款）。
+  final ValueNotifier<bool> _resetBusy = ValueNotifier(false);
 
   // 单账号官方 GLM Start Plan（福利包 / Start 额度）独立状态
   bool _startLoading = false;
@@ -265,6 +285,14 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         if (mounted) _reloadOfficialBoth();
       });
     }
+  }
+
+  @override
+  void dispose() {
+    // 弹层可能在核销在飞期被返回键关掉—— notifier 不 dispose 会在
+    // debug 泄漏断言（usage_page 同款收口）。
+    _resetBusy.dispose();
+    super.dispose();
   }
 
   String _detectDefaultFamily(AppState app, {StoredAccount? account}) {
@@ -888,6 +916,19 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
           reason = '';
         }
       }
+      if (reason.isEmpty) {
+        // 重置状态与今日用量并行拉取（unawaited）：慢/挂起都不阻塞
+        // 额度卡落地，代际守卫在 helper 内收口，过期响应整体丢弃。
+        unawaited(
+          _loadCodingResetStatus(
+            bridge,
+            family: family,
+            gen: gen,
+            isMulti: false,
+            accountId: accountId,
+          ),
+        );
+      }
       final cp = reason.isEmpty
           ? await _callToday(bridge, family, 'individual-coding-plan', tz)
           : null;
@@ -1068,6 +1109,19 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
           reason = '';
         }
       }
+      if (reason.isEmpty) {
+        // 重置状态与今日用量并行拉取（unawaited）：归属本账号 slot +
+        // 本代际，慢/挂起不阻塞额度卡落地，过期响应整体丢弃。
+        unawaited(
+          _loadCodingResetStatus(
+            bridge,
+            family: family,
+            gen: gen,
+            isMulti: true,
+            accountId: account.id,
+          ),
+        );
+      }
       final cp = reason.isEmpty
           ? await _callToday(bridge, family, 'individual-coding-plan', tz)
           : null;
@@ -1090,6 +1144,9 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
           todayCp: cp,
           family: family,
           isOnline: true,
+          // 重置状态可能先于今日用量返回：带入新 slot，否则被整体
+          // 重建丢掉（slot 按账号键控，只会是同账号的状态）。
+          resetStatus: _multiCoding[account.id]?.resetStatus,
         );
       });
     } catch (_) {
@@ -1105,6 +1162,305 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         );
       });
     }
+  }
+
+  // ── 官方 5 小时重置（getCodingPlanResetStatus / useCodingPlanReset，
+  //    协议对齐 usage_page 与桌面 quota-reset；单/多账号共用一套）──────────
+
+  /// 重置状态代际守卫：isMulti=false 绑单账号 _codingGen，true 绑该账号
+  /// 的 _multiCodingGen——过期响应整体丢弃，绝不落到另一账号/另一来源。
+  bool _resetGenLive(int gen, bool isMulti, String? accountId) => isMulti
+      ? mounted && accountId != null && gen == _multiCodingGen[accountId]
+      : mounted && gen == _codingGen;
+
+  /// 状态拉取 + 机会申领入口（调用方 unawaited，绝不阻塞额度主展示）。
+  Future<void> _loadCodingResetStatus(
+    dynamic bridge, {
+    required String family,
+    required int gen,
+    required bool isMulti,
+    String? accountId,
+  }) async {
+    // 申领与状态拉取并行：申领被服务端冷却/挂起时状态照常上屏。
+    unawaited(
+      _maybeRequestResetOpportunity(
+        bridge,
+        family: family,
+        gen: gen,
+        isMulti: isMulti,
+        accountId: accountId,
+      ),
+    );
+    await _fetchCodingResetStatus(
+      bridge,
+      family: family,
+      gen: gen,
+      isMulti: isMulti,
+      accountId: accountId,
+    );
+  }
+
+  /// getCodingPlanResetStatus 拉取与落位：失败静默降级（状态保持为空=
+  /// 不显示入口，不出错误提示，usage_page 同款增益面语义）。
+  Future<void> _fetchCodingResetStatus(
+    dynamic bridge, {
+    required String family,
+    required int gen,
+    required bool isMulti,
+    String? accountId,
+  }) async {
+    try {
+      final res = await bridge.channels.call(
+        Channels.usageStats,
+        'getCodingPlanResetStatus',
+        [codingPlanScope(family, 'individual-coding-plan')],
+        timeout: const Duration(seconds: 15),
+      );
+      if (!_resetGenLive(gen, isMulti, accountId)) return;
+      final status = res is Map
+          ? CodingPlanResetStatus.parse(
+              res.cast<String, dynamic>(),
+              now: DateTime.now(),
+            )
+          : null;
+      if (!mounted) return;
+      setState(() {
+        if (isMulti) {
+          _setSlotResetStatus(accountId!, status);
+        } else {
+          _codingResetStatus = status;
+          _codingResetGen = gen;
+        }
+      });
+    } catch (e) {
+      debugPrint('[usage-reset] quick_sheet status failed: $e');
+    }
+  }
+
+  /// 多账号 slot 不可变重建：只替换 resetStatus，其余字段原样保留。
+  void _setSlotResetStatus(String accountId, CodingPlanResetStatus? status) {
+    final slot = _multiCoding[accountId];
+    if (slot == null) return;
+    _multiCoding[accountId] = _AccountCodingSlot(
+      loading: slot.loading,
+      error: slot.error,
+      ent: slot.ent,
+      todayCp: slot.todayCp,
+      cached: slot.cached,
+      family: slot.family,
+      isOnline: slot.isOnline,
+      quietOffline: slot.quietOffline,
+      resetStatus: status,
+    );
+  }
+
+  /// 申领一次重置机会（官方 requestCodingPlanResetOpportunity）：按
+  /// bridge+账号+family 10 分钟节流；成功才记录节流时间戳（失败不吃掉
+  /// 节流窗，usage_page 同款语义），在飞请求同样抑制重发。granted=true
+  /// 时在同一代际内再刷一次状态，让新机会立即上屏。全程非阻塞。
+  Future<void> _maybeRequestResetOpportunity(
+    dynamic bridge, {
+    required String family,
+    required int gen,
+    required bool isMulti,
+    String? accountId,
+  }) async {
+    final key = '$accountId|$family|${identityHashCode(bridge)}';
+    final last = _resetOpportunityAskedAt[key];
+    final throttled =
+        last != null &&
+        DateTime.now().difference(last) < const Duration(minutes: 10);
+    if (throttled || _resetOpportunityInFlight.contains(key)) return;
+    _resetOpportunityInFlight.add(key);
+    try {
+      final res = await bridge.channels.call(
+        Channels.usageStats,
+        'requestCodingPlanResetOpportunity',
+        [
+          {
+            ...codingPlanScope(family, 'individual-coding-plan'),
+            'idempotencyKey': createResetIdempotencyKey(
+              math.Random(),
+              DateTime.now(),
+            ),
+          },
+        ],
+        timeout: const Duration(seconds: 15),
+      );
+      _resetOpportunityAskedAt[key] = DateTime.now();
+      final granted = res is Map && res['granted'] == true;
+      if (!granted || !_resetGenLive(gen, isMulti, accountId)) return;
+      await _fetchCodingResetStatus(
+        bridge,
+        family: family,
+        gen: gen,
+        isMulti: isMulti,
+        accountId: accountId,
+      );
+    } catch (e) {
+      debugPrint('[usage-reset] quick_sheet opportunity failed: $e');
+    } finally {
+      _resetOpportunityInFlight.remove(key);
+    }
+  }
+
+  /// 二次确认弹窗（与 usage_page 重置确认一致）：在飞期 barrier 不可点关、
+  /// 「取消/重置」双禁用防双发；RPC 收口只弹自己打开的这一层。
+  void _confirmCodingPlanReset({
+    required dynamic bridge,
+    required String family,
+    String? accountId,
+  }) {
+    if (bridge == null || _resetBusy.value) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => ListenableBuilder(
+        listenable: _resetBusy,
+        builder: (dialogContext, _) => AlertDialog(
+          title: const Text('重置额度？'),
+          content: const Text('将核销一次重置机会，把 5 小时窗口额度恢复满额。'),
+          actions: [
+            TextButton(
+              onPressed: _resetBusy.value
+                  ? null
+                  : () => Navigator.of(dialogContext).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: _resetBusy.value
+                  ? null
+                  : () => _useCodingPlanReset(
+                      bridge: bridge,
+                      family: family,
+                      accountId: accountId,
+                      dialogContext: dialogContext,
+                    ),
+              child: const Text('重置'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 核销一次 5 小时重置（单/多账号共用）：busy 锁防双发；成功后只关
+  /// 确认框这一层自己打开的路由——速览弹层保持打开就地刷新（无脑双
+  /// pop 会把弹层或页面本体弹穿，usage_page 的 ModalRoute.isCurrent 收口）。
+  Future<void> _useCodingPlanReset({
+    required dynamic bridge,
+    required String family,
+    String? accountId,
+    required BuildContext dialogContext,
+  }) async {
+    if (bridge == null || _resetBusy.value) return;
+    final messenger = ScaffoldMessenger.of(context);
+    _resetBusy.value = true;
+    try {
+      final res = await bridge.channels.call(
+        Channels.usageStats,
+        'useCodingPlanReset',
+        [
+          {
+            ...codingPlanScope(family, 'individual-coding-plan'),
+            'idempotencyKey': createResetIdempotencyKey(
+              math.Random(),
+              DateTime.now(),
+            ),
+            'resetType': 'FIVE_HOUR',
+          },
+        ],
+        timeout: const Duration(seconds: 15),
+      );
+      final used = res is Map && res['used'] == true;
+      if (!mounted) return;
+      // 确认框可能已被系统返回键提前关掉——按路由实际形态只弹自己开的层。
+      if (dialogContext.mounted) {
+        _popRouteIfCurrent(dialogContext); // 关确认框（且只关它）
+      }
+      if (!used) {
+        messenger.showSnackBar(const SnackBar(content: Text('重置失败，请重试')));
+        return;
+      }
+      messenger.showSnackBar(const SnackBar(content: Text('已重置，额度刷新中')));
+      final app = AppStateScope.of(context);
+      await _refreshOfficialAfterReset(app: app, accountId: accountId);
+    } catch (e) {
+      debugPrint('[usage-reset] quick_sheet use failed: $e');
+      if (!mounted) return;
+      if (dialogContext.mounted) {
+        _popRouteIfCurrent(dialogContext);
+      }
+      messenger.showSnackBar(const SnackBar(content: Text('重置失败，请重试')));
+    } finally {
+      // 页面可能已 dispose（返回键关弹层再退出）——已 dispose 的
+      // ValueNotifier 写值在 debug 会 assert。
+      if (mounted) _resetBusy.value = false;
+    }
+  }
+
+  /// 只在该 context 的路由仍是栈顶时才 pop——路由已被关掉（返回键/
+  /// 手势）或页面已弹走时不误弹别的层（usage_page 同款收口）。
+  void _popRouteIfCurrent(BuildContext routeContext) {
+    if (!routeContext.mounted) return;
+    final route = ModalRoute.of(routeContext);
+    if (route == null || route.isFirst || !route.isCurrent) return;
+    Navigator.of(routeContext).pop();
+  }
+
+  /// 核销成功后强制刷新该账号的官方额度快照与重置状态：绕过缓存重走
+  /// 既有加载路径（连带 officialQuotaCache 落盘与离线兜底同步），沿用
+  /// 对应路径的代际守卫——旧代际响应整体丢弃。
+  Future<void> _refreshOfficialAfterReset({
+    required AppState app,
+    String? accountId,
+  }) async {
+    final layout = app.uiPrefs.usageQuickLayout;
+    if (accountId == null) {
+      // 单账号路径：账号/来源解析与 _reloadOfficialBoth 一致。
+      final singleAccount = _accounts.isNotEmpty ? _accounts.first : null;
+      final singleAccountId = app.activeAccountId ?? singleAccount?.id;
+      final gen = ++_codingGen;
+      if (!mounted) return;
+      setState(() {
+        _codingLoading = true;
+        _codingError = null;
+        _codingCached = null;
+      });
+      await _loadCoding(
+        app,
+        gen,
+        layout,
+        accountId: singleAccountId,
+        account: singleAccount,
+      );
+      if (mounted && gen == _codingGen) {
+        setState(() => _updatedAt = DateTime.now());
+      }
+      return;
+    }
+    final account = _findAccountById(accountId);
+    if (account == null) return;
+    final gen = _nextMultiCodingGen(accountId);
+    if (!mounted) return;
+    setState(() {
+      _multiCoding[accountId] = _AccountCodingSlot(
+        loading: true,
+        family: _multiCoding[accountId]?.family ?? 'bigmodel',
+        isOnline: app.onlineBridgeForAccount(accountId) != null,
+      );
+    });
+    await _loadAccountCodingSlot(app, account, gen, layout);
+    if (mounted && gen == _multiCodingGen[accountId]) {
+      setState(() => _updatedAt = DateTime.now());
+    }
+  }
+
+  StoredAccount? _findAccountById(String accountId) {
+    for (final a in _accounts) {
+      if (a.id == accountId) return a;
+    }
+    return null;
   }
 
   Future<void> _loadAccountStartSlot(
@@ -1530,6 +1886,9 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     CachedOfficialQuota? cached,
     bool isDirect = false,
     bool quietOffline = false,
+    CodingPlanResetStatus? resetStatus,
+    VoidCallback? onUseReset,
+    Key? resetKey,
   }) {
     final c = context.colors;
     final series = context.charts.series;
@@ -1578,6 +1937,13 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         unavailableReason.isEmpty &&
         (hasAnyLimit || startWindows.isNotEmpty);
     final usingCache = !loading && !liveOk && cached != null;
+
+    // 5 小时重置入口（官方 quota-reset 徽标语义）：仅在线实时态且确有
+    // 未过期机会时展示；离线缓存回放、Start Plan、外部订阅一律无此入口。
+    final resetCount = resetStatus?.fiveHourCount ?? 0;
+    final onReset = onUseReset;
+    final showResetEntry =
+        liveOk && !usingCache && onReset != null && resetCount > 0;
 
     final basePlanName = usingCache
         ? cached.planName
@@ -1742,6 +2108,15 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
             )
           else if (usingCache || liveOk) ...[
             _quotaGrid(context, gridItems),
+            if (showResetEntry) ...[
+              const SizedBox(height: 4),
+              _buildResetEntryRow(
+                context,
+                count: resetCount,
+                onUseReset: onReset,
+                buttonKey: resetKey,
+              ),
+            ],
             if (todayTotal != null && todayTotal > 0) ...[
               const SizedBox(height: 6),
               Wrap(
@@ -1796,6 +2171,55 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
                 ),
               ),
             ),
+        ],
+      ),
+    );
+  }
+
+  /// 5 小时重置入口（官方徽标语义：可用次数 + 核销按钮）。次数在左
+  /// （Expanded+ellipsis 先让路）、按钮在右（Flexible 防长译文在窄屏
+  /// 撑爆行宽）；文案用单字「重置」——「重置5小时额度」在 320dp +
+  /// 1.3x + en-US 下按钮固有宽超出行预算，左侧次数文案已表意。按钮
+  /// 48dp 见方满足 design_guard 触控下限（不用 compact 视觉密度，
+  /// 密度会把盒缩到下限之下）。
+  Widget _buildResetEntryRow(
+    BuildContext context, {
+    required int count,
+    required VoidCallback onUseReset,
+    Key? buttonKey,
+  }) {
+    final c = context.colors;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '${tr('🎁 可重置额度')} ×$count',
+              translate: false,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: TextButton.icon(
+              key: buttonKey,
+              onPressed: onUseReset,
+              icon: const Icon(Icons.replay, size: 14),
+              label: const Text(
+                '重置',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              style: TextButton.styleFrom(
+                foregroundColor: c.brandAccentBright,
+                minimumSize: const Size(48, 48),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -1985,6 +2409,18 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
             cached: _codingCached,
             family: _codingFamily,
             onSelectFamily: _selectCodingFamily,
+            // 单账号重置状态绑代际：新一轮加载期间旧状态不可见（切账号/
+            // 切来源绝不串台）；核销桥与加载路径同源解析。
+            resetStatus:
+                _codingResetGen == _codingGen ? _codingResetStatus : null,
+            onUseReset: () => _confirmCodingPlanReset(
+              bridge: app.bridge ??
+                  (singleAccountId != null
+                      ? app.onlineBridgeForAccount(singleAccountId)
+                      : null),
+              family: _codingFamily,
+            ),
+            resetKey: const ValueKey('usage-quick-reset-entry'),
           ),
         );
       } else if (!_isMultiAccount && cardId == kUsageCardOfficialStart) {
@@ -2031,6 +2467,15 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
             family: slot.family,
             quietOffline: slot.quietOffline,
             onSelectFamily: (f) => _selectMultiCodingFamily(acc, f),
+            // 重置状态归属账号 slot：核销/刷新都落在同一账号的 bridge 与
+            // family 上，另一个账号的卡片不受影响。
+            resetStatus: slot.resetStatus,
+            onUseReset: () => _confirmCodingPlanReset(
+              bridge: app.onlineBridgeForAccount(accId),
+              family: slot.family,
+              accountId: accId,
+            ),
+            resetKey: ValueKey('usage-quick-reset-entry-$accId'),
           ),
         );
       } else if (_isMultiAccount &&
