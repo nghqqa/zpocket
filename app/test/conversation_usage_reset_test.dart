@@ -237,8 +237,15 @@ void main() {
     final args = ch.useArgs.single.single as Map;
     expect(args['resetType'], 'FIVE_HOUR');
     final key = '${args['idempotencyKey']}';
-    expect(key, isNotEmpty, reason: '幂等键必填（服务端 ≤64 字符校验）');
-    expect(key.length, lessThan(64));
+    expect(
+      key,
+      matches(
+        RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+        ),
+      ),
+      reason: '幂等键须为标准 UUIDv4——服务端拒收带后缀的键（业务码 3001）',
+    );
     expect(
       args['preferredProviderId'],
       'account:bigmodel-individual-coding-plan',

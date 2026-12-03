@@ -112,14 +112,17 @@ String resetRowSubtitle(int count, List<int> expireAts, DateTime now) {
   return '$count 次 · 最快 ${tr(formatResetCountdown(remaining))}后过期';
 }
 
-/// 幂等键（官方 createIdempotencyKey 同构：UUIDv4 形态，crypto 不可用
-/// 则时间戳+随机兜底）。64 字符上限内。
+/// 幂等键：纯 UUIDv4（36 字符小写），与官方桌面端主路径逐字同构
+/// （`crypto.randomUUID()`）。**不得追加任何后缀**：此前在 UUID 后拼
+/// base36 时间戳（45 字符），官方服务端只认标准 UUID，带后缀的键一律以
+/// 业务码 3001 拒绝（2026-12-03 真机日志：手机发起的 7 次 /opportunity
+/// 与 3 次 /use 全部 3001，同期桌面发起的同接口 235 次全部成功，两种
+/// 请求仅幂等键不同）。`now` 保留在签名里只为调用方稳定，不再参与取值。
 String createResetIdempotencyKey(Random random, DateTime now) {
   final bytes = List<int>.generate(16, (_) => random.nextInt(256));
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
-      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}'
-      '-${now.millisecondsSinceEpoch.toRadixString(36)}';
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
 }

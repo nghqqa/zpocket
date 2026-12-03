@@ -170,14 +170,23 @@ void main() {
     });
   });
 
-  test('幂等键：UUIDv4 形态、64 字符上限内、两次生成不重复', () {
+  test('幂等键：标准 UUIDv4（与官方 crypto.randomUUID 同构），两次生成不重复', () {
     final r = Random(42);
     final a = createResetIdempotencyKey(r, now);
     final b = createResetIdempotencyKey(r, now);
     expect(a, isNot(b));
-    expect(a, matches(RegExp(r'^[0-9a-z-]+$')),
-        reason: 'hex 主体+base36 时间戳后缀（官方 fallback 同构，全小写）');
-    expect(a.length, lessThan(64));
-    expect(a.split('-').length, greaterThanOrEqualTo(5));
+    // 官方服务端只认标准 UUID：旧实现在 UUID 后拼 base36 时间戳（45
+    // 字符），真机上 /opportunity 与 /use 一律被业务码 3001 拒绝
+    // （2026-12-03）。钉死与官方 crypto.randomUUID() 同构的 36 字符
+    // UUIDv4：8-4-4-4-12 小写 hex、版本位 4、变体位 8/9/a/b。
+    expect(
+      a,
+      matches(
+        RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+        ),
+      ),
+    );
+    expect(a.length, 36);
   });
 }

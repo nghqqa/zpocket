@@ -341,8 +341,15 @@ void main() {
     final useArg = channel.useArgs.single;
     expect(useArg['resetType'], 'FIVE_HOUR');
     final idem = useArg['idempotencyKey'] as String;
-    expect(idem, isNotEmpty);
-    expect(idem.length, lessThan(64));
+    expect(
+      idem,
+      matches(
+        RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+        ),
+      ),
+      reason: '幂等键须为标准 UUIDv4——服务端拒收带后缀的键（业务码 3001）',
+    );
     expect(
       useArg['preferredProviderId'],
       'account:bigmodel-individual-coding-plan',
