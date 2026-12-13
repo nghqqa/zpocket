@@ -1,21 +1,21 @@
 {
-  "version": "1.9.0",
-  "notes": "上游同步与 ZCode 4.0/4.1 兼容：新增同账号多电脑首页汇总、账号与电脑连线图、福利中心与手机端直领、首页用量速览（含 5 小时额度重置与外部额度查询）、已保存工作流一键启动；修复会话页重置入口、手机端额度重置核销失败、电脑换账号自动接续、系统小窗白屏与 GitHub 更新源地址",
+  "version": "1.10.0",
+  "notes": "上游同步与 ZCode 4.2.0 适配：完整输入侧状态区；Agent 回复里的 PDF 可点开预览；文本与 PDF 附件应用内预览，预览页可保存到手机；加油包余量与会话提醒（需桌面 4.2.0）；额度重置更稳，重试不再多扣机会；打开会话变慢与工作区切换修复。",
   "assets": [
     {
-      "name": "zpocket-1.9.0-arm64-v8a.apk",
-      "url": "https://nghqqa.cn/updates/zpocket-1.9.0-arm64-v8a.apk",
-      "sha256": "18298155d122dde3408661aedbf9c4f7a7d85f0083f1c4ff2f860a114d88be3e"
+      "name": "zpocket-1.10.0-arm64-v8a.apk",
+      "url": "https://nghqqa.cn/updates/zpocket-1.10.0-arm64-v8a.apk",
+      "sha256": "281eea07d11c328d5f272f959c7e79141d22343ebfb65cd5a825801c70634da3"
     },
     {
-      "name": "zpocket-1.9.0-armeabi-v7a.apk",
-      "url": "https://nghqqa.cn/updates/zpocket-1.9.0-armeabi-v7a.apk",
-      "sha256": "853006afe027f971cc6a25a9540d92fccf4b4d6d86d9a761d15b346fbff3e298"
+      "name": "zpocket-1.10.0-armeabi-v7a.apk",
+      "url": "https://nghqqa.cn/updates/zpocket-1.10.0-armeabi-v7a.apk",
+      "sha256": "86111b17b117e0f33c8638eb667c9f6cf4f155fe00754a4fdda7a7c014349785"
     },
     {
-      "name": "zpocket-1.9.0-x86_64.apk",
-      "url": "https://nghqqa.cn/updates/zpocket-1.9.0-x86_64.apk",
-      "sha256": "c76babd41e8bef2a6418d61ade22ecc55d8fa0454054f309c516317f0f01559e"
+      "name": "zpocket-1.10.0-x86_64.apk",
+      "url": "https://nghqqa.cn/updates/zpocket-1.10.0-x86_64.apk",
+      "sha256": "b08024e8ec64646d57d884eda9ff507924313b5943839941bf00b8d856d89e2f"
     }
   ]
 }
