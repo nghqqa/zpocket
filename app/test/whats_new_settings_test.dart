@@ -1,4 +1,4 @@
-// v1.9.0 更新说明（连线图/福利中心/多电脑首页）+ v1.0.10 设置页瘦身（四组具象结构）+ 版本更新后首页「更新说明（精选截图）」弹层测试：
+// v1.10.0 更新说明（完整状态区/Agent PDF/附件预览/桌面 4.2.0 适配）+ v1.0.10 设置页瘦身（四组具象结构）+ 版本更新后首页「更新说明（精选截图）」弹层测试：
 // - normalizeReleaseSemver / decideWhatsNewAction 全边界（新装静默、升级首弹、已读不弹、开发版不弹）
 // - UiPrefs.lastSeenWhatsNewVersion 持久化往返
 // - SettingsPage 4 组精简结构 + SettingsAppearancePage + SettingsConversationPage + AboutZcodePocketPage
@@ -91,9 +91,9 @@ class _TestApp extends AppState {
 void main() {
   group('WhatsNew 纯逻辑与持久化', () {
     test('normalizeReleaseSemver 解析正式版与忽略开发占位版', () {
-      expect(normalizeReleaseSemver('1.9.0'), '1.9.0');
-      expect(normalizeReleaseSemver('1.9.0-415bfa3e6490'), '1.9.0');
-      expect(normalizeReleaseSemver('v1.9.0+2026112501'), '1.9.0');
+      expect(normalizeReleaseSemver('1.0.11'), '1.0.11');
+      expect(normalizeReleaseSemver('1.0.11-415bfa3e6490'), '1.0.11');
+      expect(normalizeReleaseSemver('v1.0.11+2026112501'), '1.0.11');
       expect(normalizeReleaseSemver('0.1.0-abc123'), isNull);
       expect(normalizeReleaseSemver(''), isNull);
       expect(normalizeReleaseSemver(null), isNull);
@@ -103,7 +103,7 @@ void main() {
       // 全新安装（无电脑无账号无历史记录）→ 静默记录，不打断配对
       expect(
         decideWhatsNewAction(
-          appVersion: '1.9.0-abcdef',
+          appVersion: '1.10.0-abcdef',
           lastSeenVersion: null,
           hasExistingSetup: false,
         ),
@@ -112,7 +112,7 @@ void main() {
       // 从旧版（无字段但已有配对电脑/账号）升级 → 弹一次
       expect(
         decideWhatsNewAction(
-          appVersion: '1.9.0-abcdef',
+          appVersion: '1.10.0-abcdef',
           lastSeenVersion: null,
           hasExistingSetup: true,
         ),
@@ -121,7 +121,7 @@ void main() {
       // 从旧版本记录升级 → 弹一次
       expect(
         decideWhatsNewAction(
-          appVersion: '1.9.0',
+          appVersion: '1.10.0',
           lastSeenVersion: '1.0.9',
           hasExistingSetup: false,
         ),
@@ -130,8 +130,8 @@ void main() {
       // 已看过本版 → 不再弹
       expect(
         decideWhatsNewAction(
-          appVersion: '1.9.0-abcdef',
-          lastSeenVersion: '1.9.0',
+          appVersion: '1.10.0-abcdef',
+          lastSeenVersion: '1.10.0',
           hasExistingSetup: true,
         ),
         WhatsNewAction.none,
@@ -160,28 +160,28 @@ void main() {
       final prefs = UiPrefs(storage: storage);
       await prefs.load();
       expect(prefs.lastSeenWhatsNewVersion, isNull);
-      await prefs.setLastSeenWhatsNewVersion('1.9.0');
-      expect(prefs.lastSeenWhatsNewVersion, '1.9.0');
+      await prefs.setLastSeenWhatsNewVersion('1.10.0');
+      expect(prefs.lastSeenWhatsNewVersion, '1.10.0');
 
       final reloaded = UiPrefs(storage: storage);
       await reloaded.load();
-      expect(reloaded.lastSeenWhatsNewVersion, '1.9.0');
+      expect(reloaded.lastSeenWhatsNewVersion, '1.10.0');
     });
 
-    test('kCurrentWhatsNew 仅重点项配图（5 项带浅深图，3 项纯文字，含换账号接续与小窗白屏修复）', () {
-      expect(kCurrentWhatsNew.version, '1.9.0');
+    test('kCurrentWhatsNew 仅重点项配图（3 项带浅深图，4 项纯文字，含修复条目）', () {
+      expect(kCurrentWhatsNew.version, '1.10.0');
       final withShots = kCurrentWhatsNew.highlights
           .where((h) => h.hasScreenshot)
           .toList();
       final textOnly = kCurrentWhatsNew.highlights
           .where((h) => !h.hasScreenshot)
           .toList();
-      expect(withShots, hasLength(5));
-      expect(textOnly, hasLength(3));
+      expect(withShots, hasLength(3));
+      expect(textOnly, hasLength(4));
       // 用户可见的缺陷修复也要进更新说明，不能只有新功能。
       expect(
         textOnly.map((h) => h.title),
-        containsAll(['电脑端换账号后手机自动接续', '小窗模式白屏修复']),
+        contains('修复与细节'),
       );
       for (final item in withShots) {
         expect(item.lightImageAsset, endsWith('.webp'));
@@ -192,7 +192,7 @@ void main() {
 
   group('设置页瘦身与更新说明交互旅程', () {
     testWidgets('设置行摘要：窄屏英文放不下折行，不省略', (tester) async {
-      // 1.9.0 真机走查：345dp 宽的英文界面下，「外观与语言」行尾摘要被
+      // 1.0.11 真机走查：345dp 宽的英文界面下，「外观与语言」行尾摘要被
       // 截成「Light · Engl」。
       tester.view.physicalSize = const Size(345, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -295,11 +295,30 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('about-whats-new')));
       await tester.pumpAndSettle();
       expect(find.byType(WhatsNewSheet), findsOneWidget);
-      expect(find.text('已更新到 v1.9.0'), findsOneWidget);
-      expect(find.byKey(const ValueKey('whats-new-shot-0')), findsOneWidget);
+      expect(find.text('已更新到 v1.10.0'), findsOneWidget);
+      final statusShot = find.byKey(const ValueKey('whats-new-shot-0'));
+      await tester.ensureVisible(statusShot);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(statusShot).height,
+        lessThan(220),
+        reason: '短配图不得被 220dp 限高容器撑出空带',
+      );
+      // 前三项均有配图，第二项为 Agent PDF 卡片
+      final firstShot = find.byKey(const ValueKey('whats-new-shot-1'));
+      expect(firstShot, findsOneWidget);
 
-      // 点击截图卡片打开大图预览并关闭
-      await tester.tap(find.byKey(const ValueKey('whats-new-shot-0')));
+      // 点击截图卡片打开大图预览并关闭（配图在弹层首屏之外，先滚到可见）
+      await tester.scrollUntilVisible(
+        firstShot,
+        200,
+        scrollable: find.descendant(
+          of: find.byType(WhatsNewSheet),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(firstShot);
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('whats-new-preview-close')),
@@ -319,7 +338,7 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 
       await tester.pumpAndSettle();
-      expect(find.text('Updated to v1.9.0'), findsOneWidget);
+      expect(find.text('Updated to v1.10.0'), findsOneWidget);
       expect(tester.takeException(), isNull);
       expect(L10n.missingTranslations, isEmpty);
 
@@ -341,7 +360,7 @@ void main() {
     ) async {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('companion/appinfo'),
-        (_) async => {'versionName': '1.9.0-abcdef12'},
+        (_) async => {'versionName': '1.10.0-abcdef12'},
       );
       addTearDown(() {
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -386,7 +405,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 80));
       }
       expect(find.byType(WhatsNewSheet), findsNothing);
-      expect(prefs1.lastSeenWhatsNewVersion, '1.9.0');
+      expect(prefs1.lastSeenWhatsNewVersion, '1.10.0');
 
       // 2) 重建首页：已读同版本绝不再弹
       await tester.pumpWidget(const SizedBox.shrink());
@@ -428,7 +447,7 @@ void main() {
       for (var i = 0; i < 8; i++) {
         await tester.pump(const Duration(milliseconds: 80));
       }
-      expect(prefs2.lastSeenWhatsNewVersion, '1.9.0');
+      expect(prefs2.lastSeenWhatsNewVersion, '1.10.0');
       expect(find.byType(WhatsNewSheet), findsNothing);
 
       // 模拟首次配对完成切入 TaskCenterPage：不得弹出更新说明
@@ -533,7 +552,7 @@ void main() {
       FlutterSecureStorage.setMockInitialValues({'real_secret_sentinel': 'keep'});
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('companion/appinfo'),
-        (_) async => {'versionName': '1.9.0-abcdef12'},
+        (_) async => {'versionName': '1.10.0-abcdef12'},
       );
       addTearDown(() {
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -570,7 +589,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: buildAppTheme(Brightness.light),
-          home: const AboutZcodePocketPage(versionOverride: '1.9.0'),
+          home: const AboutZcodePocketPage(versionOverride: '1.10.0'),
         ),
       );
       await tester.pumpAndSettle();

@@ -58,66 +58,59 @@ class WhatsNewRelease {
 
 /// 当前随包发布的版本更新说明（发下一版时替换为新版本内容与精选截图）。
 const WhatsNewRelease kCurrentWhatsNew = WhatsNewRelease(
-  version: '1.9.0',
-  headline: '账号与电脑连线图、福利中心与多电脑首页汇总',
+  version: '1.10.0',
+  headline: '完整输入侧状态区、PDF 与文本预览、桌面 4.2.0 适配',
   highlights: [
     WhatsNewHighlight(
-      iconName: 'wiring',
-      title: '「账号与电脑」连线图',
+      iconName: 'diff',
+      title: '完整输入侧状态区',
       description:
-          '设置里的账号管理页改为左账号、右电脑的关系图：蓝色表示当前激活，实线与虚线区分是否真的连通；电脑端换了账号会画出跨行改绑关系，点一下就能改绑并接上。',
-      lightImageAsset: 'assets/whats_new/wiring_light.webp',
-      darkImageAsset: 'assets/whats_new/wiring_dark.webp',
+          'Goal、Todo、Activity、文件改动与上下文合并为同一行胶囊：目标可暂停/恢复，计划与活动可下钻，上下文保留详情与压缩入口。权限模式移到输入框 + 号旁，以图标和角标展示；窄屏可横滑，不再堆长进度条和整行文件卡。',
+      lightImageAsset: 'assets/whats_new/status_capsules_light.webp',
+      darkImageAsset: 'assets/whats_new/status_capsules_dark.webp',
+      imageAspectRatio: 750 / 222,
+    ),
+    WhatsNewHighlight(
+      iconName: 'vision',
+      title: '普通对话 Agent PDF 预览',
+      description:
+          'Agent 在普通回复中生成或引用 PDF 时，正文文件名和下方文件卡都可直接点开预览，不再显示原始引用标记。支持相对路径、~/、中文与空格；文件缺失、变化、超限或损坏都有明确提示。预览页右上角可一键保存到手机。',
+      lightImageAsset: 'assets/whats_new/agent_pdf_preview_light.webp',
+      darkImageAsset: 'assets/whats_new/agent_pdf_preview_dark.webp',
+      imageAspectRatio: 750 / 540,
+    ),
+    WhatsNewHighlight(
+      iconName: 'diff',
+      title: '文本与 PDF 附件预览',
+      description:
+          'Markdown、JSON、代码、日志等文本附件可滚动阅读、选择复制和分享；PDF 附件在应用内逐页预览、缩放、翻页和分享，两个预览页都带保存按钮。文本超过 512KiB、PDF 超过 16MB 时转入保存到手机，可用系统应用打开。',
+      lightImageAsset: 'assets/whats_new/attachment_pdf_preview_light.webp',
+      darkImageAsset: 'assets/whats_new/attachment_pdf_preview_dark.webp',
+      imageAspectRatio: 750 / 520,
     ),
     WhatsNewHighlight(
       iconName: 'gift',
-      title: '福利中心与官方福利提醒',
+      title: '加油包与额度提醒（桌面 4.2.0）',
       description:
-          '设置新增「福利中心」，一屏查看本机全部账号的福利包余量与活动，逐账号确认领取（领取前需完成简单口算与官方安全验证）；通知设置可开启「官方福利提醒」，未领福利按冷却与夜间免打扰规则提醒，点通知直达福利中心。',
-      lightImageAsset: 'assets/whats_new/welfare_center_light.webp',
-      darkImageAsset: 'assets/whats_new/welfare_center_dark.webp',
+          '用量页与速览显示加油包余量、包数和到期时间；会话页区分额度偏低、耗尽与自动使用加油包。额度名称统一为官方口径，补团队套餐卡与 Start Plan 今日余额；百分比保留一位小数，重置时间显示到几点几分。',
     ),
     WhatsNewHighlight(
-      iconName: 'devices',
-      title: '同账号多电脑首页实时汇总',
+      iconName: 'fix',
+      title: '工作区与账号连接修复',
       description:
-          '开启「首页显示其他电脑任务」后，首页实时汇总当前账号下最多 3 台在线电脑的项目与任务，卡片与项目组标明所属电脑；新建任务时也能直接切换电脑。',
-      lightImageAsset: 'assets/whats_new/home_multi_light.webp',
-      darkImageAsset: 'assets/whats_new/home_multi_dark.webp',
+          '桌面标签页开着但未激活时，手机改为带项目意图让桌面现场打开，不再反复重发并重新加载；无法自动打开时降慢档重试并说明原因。切当前账号、电脑未开、无可接电脑与电脑端已换账号等场景都有明确反馈。',
     ),
     WhatsNewHighlight(
-      iconName: 'usage',
-      title: '首页「用量速览」与多账号聚合',
+      iconName: 'agents',
+      title: '桌面 4.2.0 适配',
       description:
-          '首页顶栏新增用量速览，同屏查看官方 GLM Coding Plan、激活态 Start Plan 福利包（桌面离线也可直连查看）与多账号缓存；点右上角 + 可自定义排序、显隐，并按需添加外部套餐额度查询（支持 Kimi Coding、OpenCode Go、GLM Coding Plan 直连、小米 MiMo Token Plan、Ollama Cloud、Command Code，查询方式与开源工具 cc-switch 的实现同类；仅查剩余额度，订阅与模型配置请在桌面端完成）。',
-      lightImageAsset: 'assets/whats_new/usage_quick_light.webp',
-      darkImageAsset: 'assets/whats_new/usage_quick_dark.webp',
+          '单次消息附件上限提高到 10 个；编辑重发不再误触发压缩或改错 Goal；子智能体非法名称就地提示，与内置名称重名时保存前拦截，不再只显示英文错误。',
     ),
     WhatsNewHighlight(
-      iconName: 'workflow',
-      title: '已保存工作流一键启动',
+      iconName: 'fix',
+      title: '修复与细节',
       description:
-          '任务主页右上角菜单新增「已保存工作流」，按当前项目与全局分类浏览，支持无参一键运行或填写参数校验后直接启动。',
-      lightImageAsset: 'assets/whats_new/saved_workflows_light.webp',
-      darkImageAsset: 'assets/whats_new/saved_workflows_dark.webp',
-    ),
-    WhatsNewHighlight(
-      iconName: 'claim',
-      title: '手机端直接领取官方福利',
-      description:
-          '首页的官方福利卡现在可以直接在手机上领取，完成官方安全验证后即刻到账，不必再跑到电脑端操作。',
-    ),
-    WhatsNewHighlight(
-      iconName: 'relink',
-      title: '电脑端换账号后手机自动接续',
-      description:
-          '电脑端退出并登录另一个账号后，手机不再一直停在「等待桌面端确认」：会识别这台电脑的新账号并给出「换账号重连」，点一下即接上；同一账号下换了设备身份则自动接上。',
-    ),
-    WhatsNewHighlight(
-      iconName: 'window',
-      title: '小窗模式白屏修复',
-      description:
-          '部分机型把应用挂到系统小窗后整页空白、只剩悬浮按钮；现已修正被错误放大的顶部安全区，小窗内可正常使用。',
+          '重置额度修复请求编号、超时核对、防连点与申领冷却：重试复用同一次请求、核销前先向服务端对账，不再多扣机会；额度缺值、团队账号缓存、多账号首载与 Start Plan 显示问题一并修复。',
     ),
   ],
 );

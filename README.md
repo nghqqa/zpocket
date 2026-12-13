@@ -10,7 +10,7 @@
 
 ZPocket 是 [ZCode](https://github.com/zai-org/ZCode) 桌面编程智能体的**安卓伴侣客户端**：在手机上查看任务、审批权限、浏览会话，并把 agent 产出的文件一键保存到手机。
 
-> 基于 [zcode-pocket](https://github.com/JZYLukis/zcode-pocket)（Apache-2.0）fork 而来，更新通道与产品方向独立维护。当前版本 v1.9.0（兼容 ZCode 桌面端 3.18.0–4.1.2）。
+> 基于 [zcode-pocket](https://github.com/JZYLukis/zcode-pocket)（Apache-2.0）fork 而来，更新通道与产品方向独立维护。当前版本 v1.10.0（对齐 ZCode 桌面端 4.2.0，兼容 3.18.0–4.2.0）。
 
 | 产物文件 · 一键保存 | 聊天内路径点按 | 会话菜单 |
 | --- | --- | --- |
@@ -32,6 +32,7 @@ ZPocket 把这三件事搬进手机：连接桌面端后，任务状态实时可
 
 - **会话链路**：手机 ⇄ 云端中继 ⇄ 桌面端，WSS + V4 会话协议（RPC 帧），配对凭据为账号 JWT 或扫码
 - **文件下载**：`file` 通道 `stat` + `readFileRange` 分段拉取，SHA-256 校验语义与桌面端一致
+- **附件预览**：文本与 PDF 附件在应用内预览（可选可复制的全文、逐页 PDF），预览页顶栏可直接保存到手机
 - **更新通道**：自建——清单与 APK 由自有服务器分发，应用内一键检查更新，不依赖第三方
 
 ## 安装

@@ -1556,17 +1556,17 @@ const _customEn = <String, String>{
   '修复与细节': 'Fixes and polish',
   '只带附件不输文字也能直接发送（输入栏右侧自动切换为发送按钮）；子智能体列表翻页与刷新不再丢条目，管理页修复误显示开关、菜单缺失与整页转圈；修复特定时序下会话状态回退、带附件新建任务失败后没有去留提示，以及英文界面的若干细节。':
       'You can now send an attachment with no text (the right side of the input bar switches to Send automatically). Paging and refreshing the subagent list no longer drops entries, and the management page no longer shows stray switches, missing menus, or a full-page spinner. Also fixed a conversation state rollback in certain timings, a missing follow-up prompt when creating a task with an attachment fails, and several English UI details.',
-  '完整输入侧状态区、Agent PDF 预览与桌面 4.2.0 适配':
-      'Full composer status area, Agent PDF preview, and desktop 4.2.0 support',
+  '完整输入侧状态区、PDF 与文本预览、桌面 4.2.0 适配':
+      'Full composer status area, PDF and text previews, and desktop 4.2.0 support',
   '完整输入侧状态区': 'Full composer status area',
   'Goal、Todo、Activity、文件改动与上下文合并为同一行胶囊：目标可暂停/恢复，计划与活动可下钻，上下文保留详情与压缩入口。权限模式移到输入框 + 号旁，以图标和角标展示；窄屏可横滑，不再堆长进度条和整行文件卡。':
       'Goal, Todo, Activity, file changes, and context now share one row of capsules: pause or resume goals, drill into plans and activities, and keep context details and compaction one tap away. Permission mode moves next to the + button as an icon with badges. The row scrolls on narrow screens instead of stacking a long progress bar and a full-width file card.',
   '普通对话 Agent PDF 预览': 'Agent PDF preview in normal chats',
-  'Agent 在普通回复中生成或引用 PDF 时，正文文件名和下方文件卡都可直接点开预览，不再显示原始引用标记，也不走 Workflow 或下载。支持相对路径、~/、中文与空格；文件缺失、变化、超限或损坏都有明确提示。':
-      'When an agent creates or references a PDF in a normal reply, both the filename in the message and the card below open the preview directly—no raw citation markers, workflow, or download. Relative paths, ~/, Chinese names, and spaces are supported, with clear errors for missing, changed, oversized, or damaged files.',
+  'Agent 在普通回复中生成或引用 PDF 时，正文文件名和下方文件卡都可直接点开预览，不再显示原始引用标记。支持相对路径、~/、中文与空格；文件缺失、变化、超限或损坏都有明确提示。预览页右上角可一键保存到手机。':
+      'When an agent creates or references a PDF in a normal reply, both the filename in the message and the card below open the preview directly—no raw citation markers. Relative paths, ~/, Chinese names, and spaces are supported, with clear errors for missing, changed, oversized, or damaged files. Save the file to your phone from the top-right of the preview page.',
   '文本与 PDF 附件预览': 'Text and PDF attachment preview',
-  'Markdown、JSON、代码、日志等文本附件可滚动阅读、选择复制和分享；PDF 附件在应用内逐页预览、缩放、翻页和分享。文本超过 512KiB、PDF 超过 16MB 不整包读取；Android 使用系统渲染器，iOS 新增 PDFKit。':
-      'Markdown, JSON, code, logs, and other text attachments can be scrolled, selected, copied, and shared. PDF attachments open in the app with page turning, zoom, and sharing. Text over 512KiB and PDFs over 16MB are not read in full; Android uses the system renderer and iOS adds PDFKit.',
+  'Markdown、JSON、代码、日志等文本附件可滚动阅读、选择复制和分享；PDF 附件在应用内逐页预览、缩放、翻页和分享，两个预览页都带保存按钮。文本超过 512KiB、PDF 超过 16MB 时转入保存到手机，可用系统应用打开。':
+      'Markdown, JSON, code, logs, and other text attachments can be scrolled, selected, copied, and shared. PDF attachments open in the app with page turning, zoom, and sharing, and both preview pages have a save button. Text over 512KiB and PDFs over 16MB switch to save-to-phone so you can open them with a system app.',
   '加油包与额度提醒（桌面 4.2.0）': 'Credit packs and quota alerts (desktop 4.2.0)',
   '用量页与速览显示加油包余量、包数和到期时间；会话页区分额度偏低、耗尽与自动使用加油包。额度名称统一为官方口径，补团队套餐卡与 Start Plan 今日余额；百分比保留一位小数，重置时间显示到几点几分。':
       'Usage and the quick sheet show credit-pack balance, count, and expiry. Conversations distinguish low quota, exhaustion, and automatic credit-pack use. Quota labels now match the official wording, with team-plan cards and Start Plan daily balance; percentages keep one decimal and reset times include hours and minutes.',
