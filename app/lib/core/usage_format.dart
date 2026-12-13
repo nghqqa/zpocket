@@ -8,6 +8,7 @@
 library;
 
 import 'l10n.dart';
+import 'payload_guard.dart';
 
 /// Token/Credit 类配额的等价 type 集合（官方 TOKEN_LIMIT_TYPES）。
 const _tokenLimitTypes = {'TOKENS_LIMIT', 'CREDIT_LIMIT'};
@@ -27,26 +28,75 @@ Map<String, dynamic>? findQuotaLimit(
     if (raw is! Map) continue;
     final type = '${raw['type'] ?? ''}';
     if (!kinds.contains(type)) continue;
-    if (unit != null && (raw['unit'] as num?)?.toInt() != unit) continue;
-    if (number != null && (raw['number'] as num?)?.toInt() != number) continue;
+    // 形态漂移成字符串时按数字解析，不在 build 期抛 TypeError。
+    if (unit != null && intOf(raw['unit']) != unit) continue;
+    if (number != null && intOf(raw['number']) != number) continue;
     return raw.cast<String, dynamic>();
   }
   return null;
 }
 
-/// 服务端 percentage=已使用占比 → 剩余占比（官方 getQuotaRemainingPercentage）。
-double quotaRemainingPercent(Map<String, dynamic>? limit) {
-  final used = (limit?['percentage'] as num?)?.toDouble();
-  if (used == null || !used.isFinite) return 0;
-  return (100 - used).clamp(0, 100);
+/// 工具调用档取**每月**那条（官方 CodingPlanContextUsage.tsx：
+/// `TIME_LIMIT` unit=5 number=1；官方契约里工具类只有这一种）。精确匹配不到
+/// 时只在「恰好一条 TIME_LIMIT 且它不带 unit/number」的旧形态下兜底（官方
+/// 端到端夹具就是这种形状）；带别的 unit、或多条都对不上时不显示——官方
+/// 明确不得用 limits 数组下标兜底。此前取第一条 TIME_LIMIT。
+Map<String, dynamic>? monthlyToolQuotaLimit(List<dynamic>? limits) {
+  final exact = findQuotaLimit(limits, tokenKind: false, unit: 5, number: 1);
+  if (exact != null) return exact;
+  final tools = [
+    for (final raw in limits ?? const [])
+      if (raw is Map && '${raw['type'] ?? ''}' == 'TIME_LIMIT')
+        raw.cast<String, dynamic>(),
+  ];
+  if (tools.length != 1) return null;
+  final only = tools.single;
+  final unit = intOf(only['unit']);
+  final number = intOf(only['number']);
+  if (unit != null && unit != 5) return null;
+  if (number != null && number != 1) return null;
+  return only;
+}
+
+/// 套餐额度拿不到时的一句人话（官方四档 `unavailableReason` 对位，
+/// CodingPlanContextUsage.tsx `unavailableMessage`）。此前整段「剩余额度」
+/// 静默消失，用户不知道是没开通、没登录还是网络问题。中文四句照抄官方原文
+/// ——官方自己就是三句带句号、「暂无有效编程套餐」不带，不为统一标点改原文；
+/// 英文走词表里的既有译法，其中两句与官方英文措辞略有出入。
+String planQuotaUnavailableHint(String reason) => switch (reason.trim()) {
+  'not_configured' => tr('未找到已连接的编程套餐账号。'),
+  'not_authenticated' => tr('登录后查看剩余额度。'),
+  'no_plan' => tr('暂无有效编程套餐'),
+  _ => tr('暂无可展示的权益数据。'),
+};
+
+/// 服务端 percentage=已使用占比 → 剩余占比（官方 getQuotaRemainingPercentage
+/// 返回 null）；`percentage` 缺失或不是数字＝null，展示端显示「--」。
+double? quotaRemainingOrNull(Map<String, dynamic>? limit) {
+  final used = numOf(limit?['percentage'])?.toDouble();
+  if (used == null || !used.isFinite) return null;
+  return (100 - used).clamp(0.0, 100.0).toDouble();
+}
+
+/// [quotaRemainingOrNull] 的 0 兜底版（进度条取值、缓存快照等要 double 的地方）。
+double quotaRemainingPercent(Map<String, dynamic>? limit) =>
+    quotaRemainingOrNull(limit) ?? 0;
+
+/// 剩余百分比的展示口径：一律保留一位小数（按产品要求
+/// 「用量卡都可以显示一位小数」）。此前照官方 formatQuotaRemainingPercentage
+/// 「≥10 取整、<10 留一位小数」，同一张卡里有的带小数有的不带；取整还会把
+/// 9.6 读成「10%」、0.4 读成「0%」（像已用尽）。null（拿不到数值）显示「--」。
+String formatQuotaPercent(double? remaining) {
+  if (remaining == null) return '--';
+  return remaining.clamp(0.0, 100.0).toStringAsFixed(1);
 }
 
 /// 「已用/总量」展示行（实测定案：usage=总额度、currentValue=已用；
 /// 5h 窗口无计数只有百分比→null）。
 (String, String)? quotaUsageFraction(Map<String, dynamic>? limit) {
   if (limit == null) return null;
-  final total = limit['usage'] as num?;
-  final used = limit['currentValue'] as num?;
+  final total = numOf(limit['usage']);
+  final used = numOf(limit['currentValue']);
   if (total == null || used == null || total <= 0) return null;
   return (_fmtNum(used), _fmtNum(total));
 }
@@ -77,7 +127,9 @@ String formatDurationMs(num ms) {
   return m == 0 ? '$h ${tr('小时')}' : '$h ${tr('小时')} $m ${tr('分钟')}';
 }
 
-/// 额度重置时间（官方 adaptive 口径：当日仅 HH:mm，非当日 MM-dd HH:mm）。
+/// 额度重置时间：当日仅 HH:mm，非当日 MM-dd HH:mm。用量页、会话用量卡、
+/// 用量速览三处同一口径（按产品要求显示到几点几分；
+/// 此前会话卡与速览用紧凑写法、非当日只给日期，官方 adaptive 口径同此）。
 String formatResetTime(Object? millis) {
   if (millis is! num) return '';
   final t = DateTime.fromMillisecondsSinceEpoch(millis.toInt()).toLocal();

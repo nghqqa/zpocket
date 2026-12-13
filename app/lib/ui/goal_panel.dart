@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart' hide Text;
+import '../core/conversation_status_projection.dart';
 import '../core/localized_text.dart';
 
 import '../core/theme.dart';
 import '../core/payload_guard.dart';
 import '../state/app_state_scope.dart';
+import '../state/link_phase.dart';
 import '../transport/conversation.dart';
 
 /// Goal 面板（2.4，设计稿）：会话页顶部目标卡。
@@ -12,17 +16,54 @@ import '../transport/conversation.dart';
 class GoalPanel extends StatefulWidget {
   final ConversationState state;
   final String? sessionId;
+  final bool initiallyExpanded;
+  final bool readOnly;
 
-  const GoalPanel({super.key, required this.state, required this.sessionId});
+  const GoalPanel({
+    super.key,
+    required this.state,
+    required this.sessionId,
+    this.initiallyExpanded = false,
+    this.readOnly = false,
+  });
 
   @override
   State<GoalPanel> createState() => _GoalPanelState();
 }
 
 class _GoalPanelState extends State<GoalPanel> {
-  /// 默认折叠为一行（ #1：chrome 区堆叠挤压内容区）；
+  /// 默认折叠为一行（chrome 区堆叠会挤压内容区）；
   /// 点击展开详情与操作。
-  bool _expanded = false;
+  late bool _expanded;
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initiallyExpanded;
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant GoalPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncTicker();
+  }
+
+  void _syncTicker() {
+    _ticker?.cancel();
+    final live = buildGoalStatusProjection(widget.state.goal)?.isLive ?? false;
+    if (!live) return;
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
 
   String get _statusLabel => switch (goal?['status']) {
     'active' => '运行中',
@@ -58,6 +99,15 @@ class _GoalPanelState extends State<GoalPanel> {
     BuildContext context,
     Future<dynamic> Function() run,
   ) async {
+    if (AppStateScope.of(context).phase != LinkPhase.online) {
+      if (context.mounted) {
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前未连接电脑，操作未执行')),
+        );
+      }
+      return;
+    }
     try {
       await run();
     } catch (e) {
@@ -72,7 +122,21 @@ class _GoalPanelState extends State<GoalPanel> {
     }
   }
 
+  bool _goalActionAllowed(String name) {
+    final availability = widget.state.snapshot?['availability'];
+    if (availability is! Map) return true;
+    final rule = availability[name];
+    return rule is! Map || rule['allowed'] != false;
+  }
+
   Future<void> _advance(BuildContext context) {
+    if (AppStateScope.of(context).phase != LinkPhase.online) {
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前未连接电脑，操作未执行')),
+      );
+      return Future<void>.value();
+    }
     final id = widget.sessionId;
     return showDialog<void>(
       context: context,
@@ -93,12 +157,21 @@ class _GoalPanelState extends State<GoalPanel> {
 
     final objective = '${goal['objective'] ?? ''}'.trim();
     if (objective.isEmpty) return const SizedBox.shrink();
-    final iteration = intOrZero(goal['iteration']);
+    final iteration = intOrZero(goal['iteration']) < 1
+        ? 1
+        : intOrZero(goal['iteration']);
     final timeUsed = intOrZero(goal['timeUsedSeconds']);
     final verifications =
         listOf(goal['verifications'])?.whereType<Map>().toList() ?? const [];
     final passed = verifications.where((v) => v['outcome'] == 'pass').length;
     final status = '${goal['status']}';
+    final actionsEnabled = AppStateScope.of(context).phase == LinkPhase.online;
+    final statusProjection = buildGoalStatusProjection(goal);
+    final visibleIterations =
+        statusProjection?.iterations
+            .where((iteration) => iteration.visible)
+            .toList() ??
+        const <GoalIterationProjection>[];
 
     if (!_expanded) {
       // 折叠态：单行（状态点 + 目标摘要 + 轮次），点击展开
@@ -210,7 +283,7 @@ class _GoalPanelState extends State<GoalPanel> {
               ),
               const SizedBox(width: 4),
               Text(
-                _formatDuration(timeUsed),
+                _formatDuration(statusProjection?.elapsedSeconds ?? timeUsed),
                 style: TextStyle(
                   fontSize: AppType.uiXs,
                   color: context.colors.foregroundSubtlest,
@@ -232,7 +305,9 @@ class _GoalPanelState extends State<GoalPanel> {
           Wrap(
             spacing: 8,
             children: [
-              if (status == 'active')
+              if (status == 'active' ||
+                  status == 'verifying' ||
+                  status == 'notSatisfied')
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
@@ -241,10 +316,12 @@ class _GoalPanelState extends State<GoalPanel> {
                     ),
                     minimumSize: Size.zero,
                   ),
-                  onPressed: () => _act(
-                    context,
-                    () => AppStateScope.of(context).pauseGoal(id),
-                  ),
+                  onPressed: actionsEnabled && !widget.readOnly && _goalActionAllowed('pauseGoal')
+                      ? () => _act(
+                          context,
+                          () => AppStateScope.of(context).pauseGoal(id),
+                        )
+                      : null,
                   icon: const Icon(Icons.pause, size: 14),
                   label: const Text(
                     '暂停',
@@ -260,10 +337,12 @@ class _GoalPanelState extends State<GoalPanel> {
                     ),
                     minimumSize: Size.zero,
                   ),
-                  onPressed: () => _act(
-                    context,
-                    () => AppStateScope.of(context).resumeGoal(id),
-                  ),
+                  onPressed: actionsEnabled && !widget.readOnly && _goalActionAllowed('resumeGoal')
+                      ? () => _act(
+                          context,
+                          () => AppStateScope.of(context).resumeGoal(id),
+                        )
+                      : null,
                   icon: const Icon(Icons.play_arrow, size: 14),
                   label: const Text(
                     '恢复',
@@ -278,7 +357,9 @@ class _GoalPanelState extends State<GoalPanel> {
                   ),
                   minimumSize: Size.zero,
                 ),
-                onPressed: () => _advance(context),
+                onPressed: !actionsEnabled || widget.readOnly
+                    ? null
+                    : () => _advance(context),
                 icon: const Icon(Icons.arrow_forward, size: 14),
                 label: const Text(
                   '推进',
@@ -287,6 +368,48 @@ class _GoalPanelState extends State<GoalPanel> {
               ),
             ],
           ),
+          if (visibleIterations.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Divider(height: 1, color: context.colors.border),
+            for (final iteration in visibleIterations)
+              Padding(
+                padding: const EdgeInsets.only(top: 7),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      iteration.completed
+                          ? Icons.check_circle_outline
+                          : Icons.flag_outlined,
+                      size: 14,
+                      color: iteration.completed
+                          ? context.colors.success
+                          : context.colors.foregroundSubtle,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        iteration.title ?? tr('第 ${iteration.iteration} 轮'),
+                        translate: false,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: AppType.uiCaption),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    if (iteration.totalCount > 0)
+                      Text(
+                        '${iteration.completedCount}/${iteration.totalCount}',
+                      translate: false,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        color: context.colors.foregroundSubtle,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
         ],
       ),
     );

@@ -47,6 +47,7 @@ void main() {
     expectHex(c.success, 0xFF46BF72, 'success');
     expectHex(c.destructive, 0xFFFF5C5C, 'destructive');
     expectHex(c.warning, 0xFFFF8A30, 'warning');
+    expectHex(c.warningOnTint, 0xFFFF8A30, 'warningOnTint(=warning，淡底上已达标)');
     expectHex(c.running, 0xFFFF8A30, 'running(=warning)');
     expectHex(c.linkBlue, 0xFF4099FF, 'linkBlue');
     expectHex(c.idleTask, 0xFF7B5CE5, 'idleTask');
@@ -118,7 +119,7 @@ void main() {
       hex(const Color(0xFF247A4B)),
       hex(const Color(0xFF46BF72)),
       hex(const Color(0xFF6FD98A)),
-    ], reason: '热力图绿阶深色版（批1-5 校准：顶档提亮 GitHub 同构）');
+    ], reason: '热力图绿阶深色版（顶档提亮 GitHub 同构）');
     // 裁量：来源 7 色提亮版。
     expect(ch.sourceColors.map(hex).toList(), [
       hex(const Color(0xFF4099FF)),
@@ -149,7 +150,7 @@ void main() {
         AppThemeSpec.light.colors.shadowXs), isTrue);
   });
 
-  test('深色槽位收口断言（批3 复扫 B-2 补靶：三波修复的槽位值全锁）', () {
+  test('深色槽位收口断言（三波修复的槽位值全锁）', () {
     final t = buildAppTheme(Brightness.dark);
     final c = AppThemeSpec.dark.colors;
     expectHex(t.canvasColor, 0xFF2B2B2B, 'canvasColor=card');

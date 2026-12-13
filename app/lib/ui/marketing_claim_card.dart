@@ -13,17 +13,17 @@ import '../transport/marketing_client.dart'
     show MarketingCaptchaConfig, MarketingCaptchaProof, MarketingDelivery;
 import 'marketing_captcha_page.dart';
 
-/// 首页领取卡（marketing-claim-1，；对抗审查修复批加固）。
+/// 首页领取卡（早前批次；对抗审查修复批加固）。
 ///
 /// 形态（用户拍板）：优先官方投放图（sha256 校验）；图不可得/加载中退
 /// 文字头。宽窄两形态同卡（宽屏落左栏 232-320dp——操作行用 Flexible
-/// 收缩，审查③高-1：固定 220 封顶+Spacer 在最窄档确定性溢出并把关闭
+/// 收缩，审查发现：固定 220 封顶+Spacer 在最窄档确定性溢出并把关闭
 /// 钮挤出卡外）。
 ///
-/// 订阅（审查②）：**空卡也订阅控制器**——拉取完成置卡时无须经由
+/// 订阅（审查发现）：**空卡也订阅控制器**——拉取完成置卡时无须经由
 /// 无关的 AppState 通知即可出现。
 ///
-/// 图片（审查④高6/③中5）：campaign+资产双键控——投放或主题档（浅/深
+/// 图片：campaign+资产双键控——投放或主题档（浅/深
 /// 资产）变化即清旧字节重新取图；迟到回包按发起时的 campaign 校验，
 /// 不串图。
 class MarketingClaimCard extends StatefulWidget {
@@ -57,8 +57,9 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final marketing = AppStateScope.of(context).marketing;
-    if (marketing != null) {
+    final app = AppStateScope.of(context);
+    final marketing = app.marketing;
+    if (app.uiPrefs.welfareEnabled && marketing != null) {
       // 失败退避/每账号闸/账号节流在控制器内——非 force 触发零成本。
       unawaited(marketing.ensurePulled());
     }
@@ -89,8 +90,8 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
       return;
     }
 
-    // campaign 或资产档变化：全清重取（审查④高6：换投放不清旧字节会
-    // 串图；主题换档此前永不重取 darkImage）。
+    // campaign 或资产档变化：全清重取（换投放不清旧字节会串图；主题
+    // 换档此前永不重取 darkImage）。
     if (_imageCampaignId != id || _imageAssetKey != assetKey) {
       _imageCampaignId = id;
       _imageAssetKey = assetKey;
@@ -122,18 +123,23 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
 
   @override
   Widget build(BuildContext context) {
-    final marketing = AppStateScope.of(context).marketing;
-    if (marketing == null) return const SizedBox.shrink();
-    // 空卡也订阅（审查②）：拉取完成置卡→本 builder 重建→卡片出现，
-    // 不依赖无关的 AppState 通知。
+    final app = AppStateScope.of(context);
+    // 空卡也订阅（审查发现）；同时监听 uiPrefs，总开关关闭时立刻零占位收起。
     return ListenableBuilder(
-      listenable: marketing,
+      listenable: Listenable.merge([
+        app.uiPrefs,
+        if (app.marketing != null) app.marketing!,
+      ]),
       builder: (context, _) {
+        final marketing = app.marketing;
+        if (!app.uiPrefs.welfareEnabled || marketing == null) {
+          return const SizedBox.shrink();
+        }
         final current = marketing.card;
         if (current == null) return const SizedBox.shrink();
-        // 收起态（marketing-claim-collapse-1）：整条薄栏，点击展开；
+        // 收起态（早前批次）：整条薄栏，点击展开；
         // 「晚点领」与 dismiss（本会话不再提醒）分职。AnimatedSize
-        // （审查①）：收起/展开 80-184dp 高度差走 160ms 过渡，下方
+        // （审查发现）：收起/展开 80-184dp 高度差走 160ms 过渡，下方
         // 任务列表不再瞬移。
         final Widget child;
         if (marketing.isCollapsed) {
@@ -153,7 +159,7 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
   }
 
   /// 收起条（48dp 单行）：整条可点展开 + 关闭（dismiss 仍可达）。
-  /// 审查①/M3/：窄档（屏宽<300dp）隐藏礼物图标+短文案「待领取
+  /// 审查发现：窄档（屏宽<300dp）隐藏礼物图标+短文案「待领取
   /// 福利」；Semantics(button) 补无障碍；投放 title 可用时优先展示
   /// （与完整卡文字头同规则，translate:false 保原文）。
   Widget _buildCollapsedBar(
@@ -199,9 +205,9 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
                                 .trim();
                             return Row(
                               children: [
-                                // 审查③：收起态藏错误行——行首图标换
+                                // 审查发现：收起态藏错误行——行首图标换
                                 // warning 色错误指示（展开后错误行完整
-                                // 保留）。窄档隐藏礼物图标（审查①），
+                                // 保留）。窄档隐藏礼物图标（审查发现），
                                 // 错误指示恒保留。
                                 if (!narrow || marketing.errorKind != null)
                                   Padding(
@@ -271,7 +277,7 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
     );
   }
 
-  /// dismiss + 撤销 SnackBar（审查①M2：整条展开可逆、X 不可逆，误触
+  /// dismiss + 撤销 SnackBar（审查发现：整条展开可逆、X 不可逆，误触
   /// 代价不对称——撤销恢复卡片；项目既有先例=任务归档撤销）。
   Future<void> _dismissWithUndo(
     BuildContext context,
@@ -318,7 +324,7 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
                   // 审查必修②：字节到达≠首帧就绪——解码完成前保持文字头
                   // （frame==null），避免高度跳变推动任务列表；contain+
                   // 限高防竖版图占满半屏；cacheWidth 封顶解码尺寸防解压
-                  // 炸弹（审查③中-4：≤2MiB 压缩字节可声明 2 万像素宽）。
+                  // 炸弹（审查发现：≤2MiB 压缩字节可声明 2 万像素宽）。
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 180),
                     child: Image.memory(
@@ -506,7 +512,7 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
       case null:
         return const SizedBox.shrink();
     }
-    // 服务端文案是已本地化数据——保原文不经词表二次改写（审查③低-1）；
+    // 服务端文案是已本地化数据——保原文不经词表二次改写（审查发现）；
     // 本地兜底走翻译。文案已在客户端截断 ≤300 字符。
     final text = server != null && server.isNotEmpty ? server : fallback;
     final isServer = server != null && server.isNotEmpty;
@@ -541,11 +547,11 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
   ) {
     final delivery = card.delivery;
     // 按钮文案取自 claim 按钮自身（客户端解析已绑定）；空=本地回退
-    // 「领取」（可翻译——审查③中-10：回退串必须走词表，服务端串保原文）。
+    // 「领取」（可翻译——审查发现：回退串必须走词表，服务端串保原文）。
     final serverLabel = (delivery.buttonText ?? '').trim();
     return LayoutBuilder(
       builder: (context, constraints) {
-        // 审查①：单行档固定项（8+48+48）+行内距后，232dp 卡只剩
+        // 审查发现：单行档固定项（8+48+48）+行内距后，232dp 卡只剩
         // 76dp 给主 CTA——两字被裁/busy 缩到 0.4x。窄卡（<280dp，即
         // 宽屏左栏最窄两档）改两行：领取独占一行（≈180dp），收起/关闭
         // 右对齐次行。
@@ -560,7 +566,7 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
         final trailing = Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 收起（marketing-claim-collapse-1）：「晚点领」——仅收为薄
+            // 收起（早前批次）：「晚点领」——仅收为薄
             // 栏，不 suppress 不上报；claiming 在途禁用（防领取中视图
             // 跳变）。
             SizedBox(
@@ -571,7 +577,7 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
                 icon: Icon(
                   Icons.expand_less,
                   size: 20,
-                  // 审查①/：功能唯一入口提一档对比度；claiming 禁用
+                  // 审查发现：功能唯一入口提一档对比度；claiming 禁用
                   // 态再降一档给出视觉反馈。
                   color: marketing.claiming
                       ? context.colors.foregroundSubtlest
@@ -660,7 +666,7 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
           : () => unawaited(_claim(context, marketing, card)),
       child: marketing.claiming
           ? FittedBox(
-              // 审查①：两行档 busy 独占整行不再压缩；单行档此兜底
+              // 审查发现：两行档 busy 独占整行不再压缩；单行档此兜底
               // 仅防极端（预算 ≥124dp）。
               fit: BoxFit.scaleDown,
               child: Row(
@@ -677,7 +683,7 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
               ),
             )
           : serverLabel.isEmpty
-          // 审查①：回退串补 ellipsis（原仅 maxLines）。
+          // 审查发现：回退串补 ellipsis（原仅 maxLines）。
           ? const Text('领取', maxLines: 1, overflow: TextOverflow.ellipsis)
           : Text(
               serverLabel,
@@ -697,18 +703,20 @@ class _MarketingClaimCardState extends State<MarketingClaimCard> {
     MarketingController marketing,
     MarketingCard card,
   ) async {
+    final app = AppStateScope.of(context);
+    if (!app.uiPrefs.welfareEnabled) return;
     // 与官方桌面同序（marketing-native-claim-1）：先在本机完成
     // 官方验证码取得一次性 proof，再由控制器复核账号后提交一次领取。
     await marketing.claim(
       expected: card,
       captchaLauncher: (config) async {
-        if (!context.mounted) return null;
+        if (!context.mounted || !app.uiPrefs.welfareEnabled) return null;
         final debugLauncher = MarketingClaimCard.debugCaptchaLauncher;
         if (debugLauncher != null) return debugLauncher(context, config);
         return _pushCaptcha(context, config);
       },
     );
-    if (!context.mounted) return;
+    if (!context.mounted || !app.uiPrefs.welfareEnabled) return;
     final claimed = marketing.lastClaimedNames;
     if (claimed != null) {
       marketing.lastClaimedNames = null;

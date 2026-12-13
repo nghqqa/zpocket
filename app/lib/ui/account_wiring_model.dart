@@ -825,42 +825,153 @@ WiringGraph buildWiringGraph({
   );
 }
 
-/// 选中某账号「设为当前」时，从该账号名下多台电脑中择优激活：
-/// 已在线 > 可连接 > 连接中/等待 > 其他（避免盲选首台离线电脑）。
-DeviceProfile? pickBestComputerForAccount({
+/// 「设为当前」落到哪台电脑、怎么接。
+enum WiringSwitchKind {
+  /// 电脑端换号／同账号换身份：把档案改指到新目标并连接。
+  retarget,
+
+  /// 该账号名下已绑定的电脑：直接激活。
+  activate,
+
+  /// 该账号下云端在线、本机尚未建档的电脑：建档并连接。
+  discover,
+
+  /// 同机器码有多个在线连接：得去设备列表挑一个。
+  choose,
+
+  /// 该账号下没有能接的电脑：如实提示并引导（不改当前账号指针）。
+  none,
+}
+
+@immutable
+class WiringSwitchPlan {
+  const WiringSwitchPlan._(
+    this.kind, {
+    this.profile,
+    this.target,
+    this.discovered,
+  });
+
+  final WiringSwitchKind kind;
+
+  /// retarget／activate／choose 的目标档案。
+  final AccountV2Profile? profile;
+
+  /// retarget 的改指目标（另一账号下的同一台机器，或同账号的新 SID）。
+  final DesktopTarget? target;
+
+  /// discover 的云端在线电脑。
+  final DiscoveredDesktop? discovered;
+}
+
+/// 选中某账号「设为当前」时，决定切到哪台电脑：
+/// - **当前这台电脑就换到了该账号**（电脑端换号后用户正卡在它上面）→ 改绑
+///   接回它，优先于该账号名下任何别的电脑；
+/// - 该账号名下已绑定的电脑按可用程度择优：已在线 > 可连接 > 同账号换身份
+///   （改指）> 连接中/等待 > 多连接（去设备列表挑）> 其他（避免盲选首台
+///   离线电脑）；已换到**别的**账号的不算候选——激活它只会一直等；
+/// - 名下没有能直接用的电脑时，接住换到该账号的那台（非当前）或云端在线
+///   新电脑——它们此刻就登录在该账号下，比名下的离线电脑有用。
+///
+/// 此前只看「已绑定在该账号名下」的档案：电脑端换账号后档案还绑在旧账号
+/// 上，对新账号「设为当前」只改了指针、活跃电脑仍是连不上的旧绑定，界面
+/// 纹丝不动，还回一句「该账号下暂无电脑」。
+WiringSwitchPlan planAccountSwitch({
   required String accountId,
   required List<DeviceProfile> profiles,
   required LinkPhase Function(DeviceProfile) phaseOf,
   DesktopOverview? overview,
+  String? activeSid,
 }) {
-  final candidates = profiles
-      .whereType<AccountV2Profile>()
-      .where((p) => p.accountId == accountId)
-      .toList();
-  if (candidates.isEmpty) return null;
-  int rank(AccountV2Profile p) {
-    if (p.invalid) return -1;
-    final state = wireStateOf(
-      phase: phaseOf(p),
-      location: overview?.bySid[p.deviceSid],
-    );
-    return switch (state) {
-      WireState.connected => 4,
-      WireState.reachable => 3,
-      WireState.connecting || WireState.waiting => 2,
-      WireState.moved || WireState.reregistered || WireState.ambiguous => 1,
-      _ => 0,
-    };
+  const none = WiringSwitchPlan._(WiringSwitchKind.none);
+  final usable = profiles.whereType<AccountV2Profile>().where(
+    (p) => !p.invalid,
+  );
+  DesktopTarget? movedTo(AccountV2Profile p) {
+    final t = overview?.bySid[p.deviceSid];
+    return t != null &&
+            t.kind == DesktopTargetKind.movedToAccount &&
+            t.accountId == accountId &&
+            (t.deviceSid ?? '').isNotEmpty
+        ? t
+        : null;
   }
 
-  var best = candidates.first;
-  var bestRank = rank(best);
-  for (final candidate in candidates.skip(1)) {
-    final nextRank = rank(candidate);
-    if (nextRank > bestRank) {
-      best = candidate;
-      bestRank = nextRank;
+  // ① 当前这台电脑就换到了该账号。
+  for (final p in usable) {
+    if (p.deviceSid != activeSid) continue;
+    final target = movedTo(p);
+    if (target != null) {
+      return WiringSwitchPlan._(
+        WiringSwitchKind.retarget,
+        profile: p,
+        target: target,
+      );
     }
   }
-  return best;
+
+  // ② 名下已绑定的电脑。
+  WiringSwitchPlan? best;
+  var bestScore = -1.0;
+  for (final p in usable.where((p) => p.accountId == accountId)) {
+    final target = overview?.bySid[p.deviceSid];
+    final WiringSwitchPlan plan;
+    double score;
+    if (phaseOf(p) == LinkPhase.online) {
+      plan = WiringSwitchPlan._(WiringSwitchKind.activate, profile: p);
+      score = 4;
+    } else if (target?.kind == DesktopTargetKind.movedToAccount) {
+      continue;
+    } else if (target?.kind == DesktopTargetKind.reregistered) {
+      plan = WiringSwitchPlan._(
+        WiringSwitchKind.retarget,
+        profile: p,
+        target: target,
+      );
+      score = 3;
+    } else if (target?.kind == DesktopTargetKind.ambiguous) {
+      plan = WiringSwitchPlan._(WiringSwitchKind.choose, profile: p);
+      score = 1;
+    } else {
+      plan = WiringSwitchPlan._(WiringSwitchKind.activate, profile: p);
+      score = switch (wireStateOf(phase: phaseOf(p), location: target)) {
+        WireState.reachable => 3,
+        WireState.connecting || WireState.waiting => 2,
+        _ => 0,
+      };
+  }
+    if (score > bestScore) {
+      best = plan;
+      bestScore = score;
+    }
+  }
+  if (best != null && bestScore >= 2.5) return best;
+
+  // ③ 名下没有能直接用的：换到该账号的电脑（已配对者优先）或云端新电脑。
+  for (final p in usable) {
+    final target = movedTo(p);
+    if (target != null) {
+      return WiringSwitchPlan._(
+        WiringSwitchKind.retarget,
+        profile: p,
+        target: target,
+      );
+}
+  }
+  // ③b 同机器码多个在线连接、其中一个就在该账号下：这台电脑在右列写着
+  // 「多个在线连接」——与规则②同路交给设备列表挑，而不是当作没有电脑。
+  for (final p in usable) {
+    final target = overview?.bySid[p.deviceSid];
+    if (target != null &&
+        target.kind == DesktopTargetKind.ambiguous &&
+        target.accountIds.contains(accountId)) {
+      return WiringSwitchPlan._(WiringSwitchKind.choose, profile: p);
+    }
+  }
+  for (final d in overview?.discoveredOnline ?? const <DiscoveredDesktop>[]) {
+    if (d.accountId == accountId) {
+      return WiringSwitchPlan._(WiringSwitchKind.discover, discovered: d);
+    }
+  }
+  return best ?? none;
 }

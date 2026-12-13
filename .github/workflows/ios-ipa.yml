@@ -1,0 +1,92 @@
+# 未签名 iOS IPA 构建（iOS 版以实验性形式提供）：不做 TestFlight、不上
+# App Store——Release 只放未签名 IPA，由用户用自己的 Apple ID 签名后安装
+# （步骤与限制见 README「iOS 版」一节）。本工作流在公开仓库的对应 tag 上
+# 构建，构建记录公开可查；产物只是 workflow artifact，不自动发布——挂到
+# Release 由维护者人工完成，挂上去后由 Release verify 工作流独立复验。
+#
+# 手动触发，ref 填发布 tag（如 v1.1.0）。
+name: iOS IPA (unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag / commit to build (e.g. v1.1.0)'
+        required: true
+        default: ''
+
+concurrency:
+  group: ios-ipa
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.7
+          cache: true
+
+      - name: Resolve dependencies
+        working-directory: app
+        run: flutter pub get
+
+      # iOS 从不编译华为语音引擎；显式 VOICE_HMS=false 让 Dart 探针串可验证
+      # （不注入时探针是空值，开/关两种形态都无法断言）。
+      - name: Build device release (unsigned)
+        working-directory: app
+        run: flutter build ios --release --no-codesign --dart-define=VOICE_HMS=false
+
+      - name: Package, verify, fingerprint
+        working-directory: app
+        env:
+          GIT_SHA: ${{ github.sha }}
+          SOURCE_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 -c "import re;print(re.search(r'^version:\s*([^\s+]+)\+\d+', open('pubspec.yaml', encoding='utf-8').read(), re.M).group(1))")"
+          BUILD="$(python3 -c "import re;print(re.search(r'^version:\s*[^\s+]+\+(\d+)', open('pubspec.yaml', encoding='utf-8').read(), re.M).group(1))")"
+          SHA12="$(python3 -c "import os;print(os.environ['GIT_SHA'][:12])")"
+          NAME="zcode-pocket-${VERSION}-ios-unsigned.ipa"
+          OUT="$RUNNER_TEMP/ipa-out"
+          rm -rf "$OUT" && mkdir -p "$OUT/Payload"
+          cp -R build/ios/iphoneos/Runner.app "$OUT/Payload/"
+          (cd "$OUT" && zip -qry "$NAME" Payload)
+          python3 ../.github/scripts/check_public_ipa.py "$OUT/$NAME" \
+            --expect-version "$VERSION" --expect-build "$BUILD" \
+            --fingerprint-out "$OUT/fingerprint-body.txt"
+          {
+            echo "sha12=$SHA12"
+            echo "sourceRef=$SOURCE_REF"
+            echo "versionName=$VERSION"
+            echo "build=$BUILD"
+            echo "mode=ios-unsigned"
+            echo "flutter=$(flutter --version --machine | python3 -c 'import json,sys;print(json.load(sys.stdin)["frameworkVersion"])')"
+            echo "builtAt=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            cat "$OUT/fingerprint-body.txt"
+          } > "$OUT/build-fingerprint-ios-$SHA12.txt"
+          rm -f "$OUT/fingerprint-body.txt"
+          shasum -a 256 "$OUT/$NAME"
+          ls -la "$OUT"
+          echo "IPA_DIR=$OUT" >> "$GITHUB_ENV"
+          echo "IPA_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "IPA_SHA12=$SHA12" >> "$GITHUB_ENV"
+
+      - name: Upload ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zcode-pocket-${{ env.IPA_VERSION }}-ios-unsigned-${{ env.IPA_SHA12 }}
+          path: |
+            ${{ env.IPA_DIR }}/zcode-pocket-${{ env.IPA_VERSION }}-ios-unsigned.ipa
+            ${{ env.IPA_DIR }}/build-fingerprint-ios-${{ env.IPA_SHA12 }}.txt
+          retention-days: 15
+          if-no-files-found: error

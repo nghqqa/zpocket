@@ -16,6 +16,7 @@
 		AA51D0E5000000000000B003 /* LockChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA51D0E5000000000000F003 /* LockChannel.swift */; };
 		AA51D0E5000000000000B004 /* AsrChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA51D0E5000000000000F004 /* AsrChannel.swift */; };
 		AA51D0E5000000000000B005 /* TestChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA51D0E5000000000000F005 /* TestChannel.swift */; };
+		AA51D0E5000000000000B010 /* PdfChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA51D0E5000000000000F010 /* PdfChannel.swift */; };
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 		AA51D0E5000000000000F007 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AA51D0E5000000000000F006 /* PrivacyInfo.xcprivacy */; };
@@ -64,6 +65,7 @@
 		AA51D0E5000000000000F003 /* LockChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockChannel.swift; sourceTree = "<group>"; };
 		AA51D0E5000000000000F004 /* AsrChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AsrChannel.swift; sourceTree = "<group>"; };
 		AA51D0E5000000000000F005 /* TestChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestChannel.swift; sourceTree = "<group>"; };
+		AA51D0E5000000000000F010 /* PdfChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PdfChannel.swift; sourceTree = "<group>"; };
 		7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
@@ -143,6 +145,7 @@
 				AA51D0E5000000000000F003 /* LockChannel.swift */,
 				AA51D0E5000000000000F004 /* AsrChannel.swift */,
 				AA51D0E5000000000000F005 /* TestChannel.swift */,
+				AA51D0E5000000000000F010 /* PdfChannel.swift */,
 				AA51D0E5000000000000F00A /* InfoPlist.strings */,
 				AA51D0E5000000000000F006 /* PrivacyInfo.xcprivacy */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
@@ -314,6 +317,7 @@
 				AA51D0E5000000000000B003 /* LockChannel.swift in Sources */,
 				AA51D0E5000000000000B004 /* AsrChannel.swift in Sources */,
 				AA51D0E5000000000000B005 /* TestChannel.swift in Sources */,
+				AA51D0E5000000000000B010 /* PdfChannel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

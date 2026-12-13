@@ -51,7 +51,7 @@ void main() {
     );
   });
 
-  test('F1：陈旧入站 poke 先探针不重连；3s 无应答才重连（修复前红：陈旧即整链重连）', () {
+  test('陈旧入站 poke 先探针不重连；3s 无应答才重连（修复前红：陈旧即整链重连）', () {
     final client = RelayClient(params());
     addTearDown(client.dispose);
     final sent = <Map<String, dynamic>>[];

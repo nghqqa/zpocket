@@ -11,7 +11,7 @@ import '../core/webview_errors.dart';
 /// 官方网页版远控备用入口（阶段 4.2 最小版 / -8B，2026-10-29 批次）：
 /// 零协议依赖的逃生舱——原生协议漂移/握手失败时仍可用官方 Web 远控。
 ///
-/// marketing-claim-1 起参数化为通用「官方内嵌网页页」（奖励中心复用）：
+/// 奖励中心复用本页后参数化为通用「官方内嵌网页页」：
 /// - 目标默认=`https://zcode.z.ai/remote/v4/`（官方唯一正式手机远控入口，
 ///   refs web-remote-login 契约：`/remote/v4`（含尾斜杠）；不做深链直达
 ///   会话）。
@@ -29,7 +29,7 @@ class WebFallbackPage extends StatefulWidget {
     this.seedScriptProvider,
   });
 
-  /// 初始加载地址（须过 [navAllowed] 白名单——首载同样校验，审查③中-8；
+  /// 初始加载地址（须过 [navAllowed] 白名单——首载同样校验，审查发现；
   /// 进页快照：后续变更忽略，刷新恒重载快照地址）。
   final String initialUri;
 
@@ -39,10 +39,10 @@ class WebFallbackPage extends StatefulWidget {
   /// 导航白名单（默认官方域+OAuth 提供方）。
   final bool Function(Uri? uri) navAllowed;
 
-  /// 官方域页面每次加载完成后执行的注入脚本提供器（marketing-claim-
-  /// review-1：奖励中心凭据桥——奖励页 localStorage 停留在「上次 OAuth
-  /// 登录的账号」，多账号/删号后会错配；注入当前账号 JWT 对齐官方桌面
-  /// rewardsBridge 语义）。null=不注入（远控备用页默认）。
+  /// 官方域页面每次加载完成后执行的注入脚本提供器（奖励中心凭据桥——
+  /// 奖励页 localStorage 停留在「上次 OAuth 登录的账号」，多账号/删号后
+  /// 会错配；注入当前账号 JWT 对齐官方桌面 rewardsBridge 语义）。
+  /// null=不注入（远控备用页默认）。
   final Future<String?> Function()? seedScriptProvider;
 
   /// 测试缝：无 WebView 平台通道的环境（widget 测试）禁用控制器创建。
@@ -107,7 +107,7 @@ class _WebFallbackPageState extends State<WebFallbackPage> {
   String? _loadError;
   bool _controllerReady = false;
 
-  /// 进页快照（审查③中-8/中-9）：initialUri/title/navAllowed 以首次构建
+  /// 进页快照（审查发现）：initialUri/title/navAllowed 以首次构建
   /// 为准——后续变更（如 RewardsPage 随主题重建的 URL）一律忽略，杜绝
   /// 「显示旧地址、刷新跳新地址」的不一致；进页定档语义。
   late final Uri? _target = _validate(Uri.tryParse(widget.initialUri));
@@ -115,7 +115,7 @@ class _WebFallbackPageState extends State<WebFallbackPage> {
   late final String _titleSnapshot = widget.title;
 
   /// 首载/刷新统一校验：目标必须能解析且过白名单——泛化组件不假设调用
-  /// 方传合法官方 URL（审查③中-8）。
+  /// 方传合法官方 URL（审查发现）。
   Uri? _validate(Uri? uri) =>
       uri != null && widget.navAllowed(uri) ? uri : null;
 
@@ -165,7 +165,7 @@ class _WebFallbackPageState extends State<WebFallbackPage> {
             // 同一导航（错误页 finish）不清——错误浮层保留到用户发起
             // 下一次导航（刷新/点链接触发 onPageStarted）为止。
             //
-            // marketing-claim-review-1：官方域页面完成时执行调用方注入
+            // 早前批次：官方域页面完成时执行调用方注入
             // 脚本（奖励中心的官方凭据桥——rewardsBridge.ts 同款语义）。
             final seed = widget.seedScriptProvider;
             if (seed == null) return;
@@ -216,7 +216,7 @@ class _WebFallbackPageState extends State<WebFallbackPage> {
             IconButton(
               key: const ValueKey('web-fallback-refresh'),
               icon: const Icon(Icons.refresh),
-              // 刷新同样走快照地址+错误兜底（审查③中-8）。
+              // 刷新同样走快照地址+错误兜底（审查发现）。
               onPressed: () => unawaited(
                 controller.loadRequest(_target!).catchError((Object e) {
                   if (mounted) setState(() => _loadError = '$e');

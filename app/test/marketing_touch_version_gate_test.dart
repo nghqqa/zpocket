@@ -1,5 +1,5 @@
-// 手机端原生领取福利（marketing-native-claim-1）：用一台「严格的」
-// 回环服务端把真机 2026-11-27 对照出的服务端规则钉死——
+// 手机端原生领取福利：用一台「严格的」
+// 回环服务端把真机对照出的服务端规则钉死——
 // - 拉投放只对官方桌面客户端版本串投放（自有版本号=0 条）；
 // - 领取只接受「验证头＋完整来源头」的请求，否则 400/3001 参数错误。
 // 本文件只放真实网络用例，且不得加入 testWidgets：测试绑定一旦初始化，
@@ -8,12 +8,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zpocket/core/official_account_quota.dart'
+    show kOfficialStartPlanBalanceUri;
 import 'package:zpocket/state/marketing_controller.dart';
 import 'package:zpocket/transport/marketing_client.dart';
 
 /// 按请求头分流的回环服务端（模拟服务端规则）。
 class _StrictServer {
-  _StrictServer({this.gate = '4.0.0'});
+  _StrictServer({this.gate = '4.2.0'});
 
   /// 拉投放的版本门槛。
   final String gate;
@@ -21,7 +23,7 @@ class _StrictServer {
   final claimHeaders = <Map<String, String>>[];
   late Uri origin;
 
-  static Future<_StrictServer> start({String gate = '4.0.0'}) async {
+  static Future<_StrictServer> start({String gate = '4.2.0'}) async {
     final self = _StrictServer(gate: gate);
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
@@ -114,11 +116,11 @@ class _StrictServer {
     return self;
   }
 
-  /// 真机对照出的领取受理条件：验证头在场＋来源头齐全＋平台照实。
+  /// 领取受理条件：验证头在场＋来源头齐全＋平台照实。
   static bool _acceptedClaim(Map<String, String> h) =>
       h['x-aliyun-captcha-verify-param'] == 'proof-test' &&
       h['x-aliyun-captcha-verify-region'] == 'cn' &&
-      h['x-zcode-app-version'] == '4.0.0' &&
+      h['x-zcode-app-version'] == '4.2.0' &&
       h['x-platform'] == 'android' &&
       (h['user-agent'] ?? '').startsWith('ZCodePocket/') &&
       (h['x-title'] ?? '').startsWith('ZCodePocket@') &&
@@ -148,8 +150,16 @@ MarketingController _controller(Uri origin) => MarketingController(
 const _proof = MarketingCaptchaProof(verifyParam: 'proof-test', region: 'cn');
 
 void main() {
-  test('版本串常量=真机实证可过的官方桌面版本（改值须经官方版本复核）', () {
-    expect(MarketingApiClient.touchAppVersion, '4.0.0');
+  test('版本串常量=官方桌面当前版本（改值须经官方版本复核）', () {
+    expect(MarketingApiClient.touchAppVersion, '4.2.0');
+  });
+
+  test('直连三处版本串一起跟：验证码配置、Start Plan 余额端点', () {
+    // 官方桌面 4.2.0 发布（2026-12-07）：线上实测该串被 /remote/v4/ 与
+    // client/configs 接受、两版配置全等，直连源码零变化。三处必须同跟，
+    // 否则同一应用对不同官方端点报两个桌面版本。
+    expect(MarketingApiClient.verificationConfigAppVersion, '4.2.0');
+    expect(kOfficialStartPlanBalanceUri.queryParameters['app_version'], '4.2.0');
   });
 
   test('带版本门槛的投放：拉得到卡；点领取→验证→领取成功收卡', () async {
@@ -161,7 +171,7 @@ void main() {
       'cmp-weekend',
       reason: '服务端只对官方桌面版本串投放——手机端须上报它才看得到卡',
     );
-    expect(server.touchVersions, ['4.0.0']);
+    expect(server.touchVersions, ['4.2.0']);
 
     await c.claim(captchaLauncher: (config) async {
       expect(config.sceneId, '11xygtvd');
@@ -174,7 +184,7 @@ void main() {
     expect(h['x-title'], 'ZCodePocket@android');
     expect(h['x-os-version'], 'android Linux 6.1.75-android14-11');
     expect(h['x-client-timezone'], 'Asia/Shanghai');
-    expect(h['x-zcode-app-version'], '4.0.0');
+    expect(h['x-zcode-app-version'], '4.2.0');
     expect(c.card, isNull, reason: '领取成功后收卡');
     expect(c.lastClaimedNames, ['GLM-5.3-Flash']);
     expect(c.claiming, isFalse);

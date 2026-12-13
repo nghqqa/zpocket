@@ -17,10 +17,13 @@
 ///   （cast 是懒转换，异常推迟到元素访问处=paint 期崩，禁用）。
 library;
 
-/// num 安全读取：num 直取；String 数字（形态漂移）容忍解析；其余 null。
+/// num 安全读取：num 直取（过滤 NaN/Infinity）；String 数字（形态漂移）容忍解析；其余 null。
 num? numOf(dynamic v) {
-  if (v is num) return v;
-  if (v is String) return num.tryParse(v.trim());
+  if (v is num) return v.isFinite ? v : null;
+  if (v is String) {
+    final parsed = num.tryParse(v.trim());
+    return (parsed != null && parsed.isFinite) ? parsed : null;
+  }
   return null;
 }
 

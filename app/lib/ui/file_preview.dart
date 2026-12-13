@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart' hide Text;
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../core/l10n.dart' show l10nParens;
 import '../core/localized_text.dart';
 import '../core/theme.dart';
 import '../state/app_state_scope.dart';
@@ -12,13 +13,14 @@ import 'file_save.dart';
 import 'share_flow.dart' show shareBytesAsFile;
 
 /// 生成文件预览·网页档（file-preview-1，2026-10-29 用户拍板「只做 html
-/// 的部分」）：html 预览的数据源=**新建 html 文件的全文随 fileChanges
-/// 到达**（新文件 diff=全量行）——本地 WebView 渲染，零提示词零额度。
-/// 历史注记（2026-11-13 更新）：V4_METHODS 确无任意文件读取；但 file
-/// 通道（IFileService.stat/readFileRange，见 transport
-/// ConversationWorkspaceFiles）可按需拉工作区文件字节——任意文件下载
-/// 已由 tools 批实现，html 全文路径保留（零额外 RPC 的快路径）。
-/// 图片/PDF 预览卡经用户拍板不做（留待官方通道）。
+/// 的部分」）：Web Remote 抑制 HTML 卡片，因此新建 HTML 仍从 fileChanges
+/// 的新增行重建全文——本地 WebView 渲染，零提示词零额度。此边界不等
+/// 于 Host 没有文件字节通道：官方另有 file.stat/readFileRange（历史注记
+/// 2026-11-13：V4_METHODS 确无任意文件读取，但该通道可按需拉工作区
+/// 文件字节——任意文件下载已由 tools 批实现，html 全文路径保留为零
+/// 额外 RPC 的快路径），Agent PDF 对话卡由 assistant_pdf_preview_cards
+/// .dart 消费；用户附件则继续使用 attachmentRead。图片预览卡经用户
+/// 拍板不做；PDF 预览由上游 assistant_pdf 通道补齐。
 
 // ------------------------------------------------------------ 纯函数
 
@@ -509,11 +511,17 @@ class TextFilePreviewPage extends StatelessWidget {
   final String fileName;
   final String content;
 
+  /// 保存到手机回调（ZPocket 文件下载）：非空时顶栏在分享钮前多一个
+  /// 「保存到手机」入口——会话文本附件在合并前即可存到手机。回调自带
+  /// 完整字节，不受显示截断影响；新建文件等其他调用方不传，保持上游原貌。
+  final VoidCallback? onSave;
+
   const TextFilePreviewPage({
     super.key,
     required this.title,
     required this.fileName,
     required this.content,
+    this.onSave,
   });
 
   @override
@@ -528,12 +536,20 @@ class TextFilePreviewPage extends StatelessWidget {
         backgroundColor: context.colors.background,
         surfaceTintColor: Colors.transparent,
         title: Text(
-          clamped.truncated ? '$title（${tr('内容过长已截断')}）' : title,
+          clamped.truncated
+              ? '$title${l10nParens(tr('内容过长已截断'))}'
+              : title,
           translate: false,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          if (onSave != null)
+            IconButton(
+              tooltip: tr('保存到手机'),
+              icon: const Icon(Icons.download_outlined, size: 20),
+              onPressed: onSave,
+            ),
           if (!clamped.truncated)
             IconButton(
               key: const ValueKey('conversation-text-share'),

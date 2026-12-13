@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'test_network_policy.dart';
 
 /// 语音口语整理（ 决策 5；2026-10-19 扩展为多提供商）：
 /// 听写文本 → 用户自己的 API key 调所选平台的快速档模型 → 相对规范的
@@ -107,6 +108,14 @@ Future<String> refineDictation({
     return raw;
   }
   final provider = voiceRefineProviderOf(providerId);
+  final endpoint = Uri.parse(
+    debugRefineEndpointOverride ?? provider.endpoint,
+  );
+  // 测试环境默认传输不访问非回环地址：未覆盖端点时按网络失败退回原文。
+  if (!directOriginAllowedByDefault(endpoint)) {
+    _log('refine skipped: 测试环境默认传输不访问非回环地址');
+    return raw;
+  }
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 5);
   // 总期限预算（早前批次）：每个 await 取「分档上限」与「总期限
@@ -121,7 +130,7 @@ Future<String> refineDictation({
 
   try {
     final req = await client
-        .postUrl(Uri.parse(debugRefineEndpointOverride ?? provider.endpoint))
+        .postUrl(endpoint)
         .timeout(remaining(const Duration(seconds: 8)));
     req.headers.set('Authorization', 'Bearer $key');
     req.headers.contentType = ContentType.json;

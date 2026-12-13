@@ -310,7 +310,7 @@ void main() {
       expect(await f.length(), payload.length);
     });
 
-    test('②M3：416=本地已完整——isRangeSatisfied 可判（重试不再死循环）', () async {
+    test('416=本地已完整——isRangeSatisfied 可判（重试不再死循环）', () async {
       server.listen((req) async {
         req.response.statusCode = 416;
         await req.response.close();
@@ -328,7 +328,7 @@ void main() {
       expect(await f.exists(), isTrue, reason: '416 不删本地文件（待校验）');
     });
 
-    test('②M5：超大小上限即停并删文件', () async {
+    test('超大小上限即停并删文件', () async {
       final chunk = List<int>.filled(64 * 1024, 5);
       server.listen((req) async {
         // 无 Content-Length 也持续输出（模拟异常大流）。

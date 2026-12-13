@@ -10,20 +10,26 @@ import '../core/theme.dart';
 import 'app_widgets.dart' show AppLoading;
 import 'share_flow.dart' show shareBytesAsFile;
 
-/// 工作流 PDF 产物应用内逐页预览页（pdf-preview-collect-1）。
+/// 工作流 PDF 产物与会话 PDF 附件的应用内逐页预览页。
 ///
-/// 借助原生 `companion/pdf`（Android PdfRenderer）按页按需光栅化为 PNG，
+/// 借助原生 `companion/pdf`（Android PdfRenderer／iOS PDFKit）按页按需光栅化为 PNG，
 /// 配合双指缩放、5 页 LRU 缓存与底部翻页条；加密或异常时降级引导系统分享。
 class ArtifactPdfPage extends StatefulWidget {
   final String title;
   final Uint8List bytes;
   final PdfPreviewBackend? backend;
 
+  /// 保存到手机回调（ZPocket 文件下载）：非空时顶栏在分享钮前多一个
+  /// 「保存到手机」入口——会话附件 PDF 在合并前即可存到手机。工作流
+  /// 产物等其他调用方不传，页面保持上游原貌。
+  final VoidCallback? onSave;
+
   const ArtifactPdfPage({
     super.key,
     required this.title,
     required this.bytes,
     this.backend,
+    this.onSave,
   });
 
   @override
@@ -251,6 +257,13 @@ class _ArtifactPdfPageState extends State<ArtifactPdfPage> {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          if (widget.onSave != null)
+            IconButton(
+              tooltip: tr('保存到手机'),
+              icon: const Icon(Icons.download_outlined, size: 20),
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              onPressed: widget.onSave,
+            ),
           IconButton(
             key: const ValueKey('artifact-pdf-share'),
             icon: const Icon(Icons.ios_share, size: 20),

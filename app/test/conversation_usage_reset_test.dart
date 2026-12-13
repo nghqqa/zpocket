@@ -12,6 +12,7 @@ import 'package:zpocket/transport/companion_client.dart';
 import 'package:zpocket/transport/conversation.dart';
 import 'package:zpocket/transport/rpc_frame_transport.dart';
 import 'package:zpocket/ui/conversation_page.dart';
+import 'package:zpocket/ui/coding_plan_reset.dart';
 
 /// 会话页用量详情卡的「重置额度」行（2026-12-02 用户："手机端看不到
 /// 官方的重置按钮"）。根因=状态点开卡只拉额度快照、从不拉重置机会
@@ -201,6 +202,22 @@ void main() {
   final validMs = DateTime.now().millisecondsSinceEpoch + 1800 * 1000;
   final expiredMs = DateTime.now().millisecondsSinceEpoch - 60 * 1000;
 
+  // 上游 v1.1.x 的核销账本与申领节流是进程级静态（冷却跨页面保持）：
+  // 每个用例前后清空，否则上一个用例留下的「结果未明」轨迹会拦下下一个
+  // 用例的核销（与上游 conversation_reset_badge_test 同款纪律）。
+  // 确认框 500ms 防连点比较的是真实时钟，而 pump 只推进假时钟——常驻
+  // 用例关掉该窗口（防连点本身由上游 conversation_reset_badge_test 覆盖）。
+  setUp(() {
+    ResetUseLedger.debugClear();
+    ResetOpportunityGate.debugClear();
+    resetConfirmGuardWindow = Duration.zero;
+  });
+  tearDown(() {
+    ResetUseLedger.debugClear();
+    ResetOpportunityGate.debugClear();
+    resetConfirmGuardWindow = const Duration(milliseconds: 500);
+  });
+
   testWidgets('首次开卡即拉重置状态并出重置行；核销 used:true → 双刷', (tester) async {
     final ch = _ResetChannel(nextResetMs: nextResetMs)
       ..resetStatus = {
@@ -216,12 +233,16 @@ void main() {
     await _openCard(tester);
     expect(ch.count('getEntitlementSnapshot'), 1);
     expect(ch.count('getCodingPlanResetStatus'), 1, reason: '根因修复：开卡即拉');
+    // 合并上游 v1.1.1 后会话页只反映已有机会、不主动申领（申领在用量页
+    // 与桌面端「到期自动申领」）——v1.9.0 我方开卡并发申领一次的行为
+    // 由上游方案取代。
     expect(
       ch.count('requestCodingPlanResetOpportunity'),
-      1,
-      reason: '申领机会非阻塞补发一次',
+      0,
+      reason: '会话页开卡不申领机会',
     );
-    expect(find.text('🎁 可重置额度 ×1'), findsOneWidget);
+    // 上游把礼物 emoji 换成与用量页一致的图标（部分机型 emoji 缺字形）。
+    expect(find.text('可重置额度 ×1'), findsOneWidget);
     expect(find.text('重置5小时额度'), findsOneWidget);
     // 触控纪律：常规字号下命中区短边 ≥48dp（design_guard 口径）。
     expect(
@@ -273,8 +294,10 @@ void main() {
     expect(ch.useArgs, hasLength(1));
     expect(find.text('重置失败，请重试'), findsOneWidget);
     expect(find.text('已重置，额度刷新中'), findsNothing);
-    expect(ch.count('getEntitlementSnapshot'), 1, reason: '未核销不刷新');
-    expect(ch.count('getCodingPlanResetStatus'), 1);
+    expect(ch.count('getEntitlementSnapshot'), 1, reason: '未核销不刷新额度');
+    // 上游 v1.1.1：失败先对账一次——读到新的使用记录=其实已生效，按成功
+    // 交代（否则用户照提示重试就是又一次核销）。
+    expect(ch.count('getCodingPlanResetStatus'), 2, reason: '开卡 1 次 + 失败后对账 1 次');
     expect(tester.takeException(), isNull);
   });
 
@@ -325,8 +348,8 @@ void main() {
     final app = _ResetApp(ch);
     await _pump(tester, app);
     await _openCard(tester);
-    expect(find.text('🎁 可重置额度 ×1'), findsOneWidget);
-    expect(find.text('🎁 可重置额度 ×3'), findsNothing);
+    expect(find.text('可重置额度 ×1'), findsOneWidget);
+    expect(find.text('可重置额度 ×3'), findsNothing);
   });
 
   testWidgets('核销在飞期间重复点击不二次发 RPC（busy 锁）', (tester) async {
@@ -343,24 +366,33 @@ void main() {
 
     await _confirmReset(tester);
     expect(ch.useArgs, hasLength(1));
+    // 上游 v1.1.1：在飞期间入口禁用并显示「重置中…」（原色不置灰）。
+    expect(find.text('重置中…'), findsOneWidget);
 
-    // 首次核销仍在飞：再点卡内按钮——busy 锁直接返回，连确认框都不出，
-    // 不发第二个 RPC。
-    await tester.tap(find.text('重置5小时额度'));
+    // 首次核销仍在飞：再点卡内按钮——在飞互斥直接返回，连确认框都不出，
+    // 不发第二个 RPC（按钮已禁用，点击落空属预期）。
+    await tester.tap(
+      find.byKey(const ValueKey('usage-card-reset')),
+      warnIfMissed: false,
+    );
     await _tick(tester, 6);
-    expect(find.text('重置额度？'), findsNothing, reason: '在飞期间 busy 锁拦截，不出确认框');
+    expect(find.text('重置额度？'), findsNothing, reason: '在飞期间拦截，不出确认框');
     expect(ch.useArgs, hasLength(1), reason: '在飞期间重复点击不得二次核销');
     expect(find.text('已重置，额度刷新中'), findsNothing);
 
     ch.usePending!.complete(const <String, dynamic>{'used': true});
     await _tick(tester);
     expect(find.text('已重置，额度刷新中'), findsOneWidget);
+    expect(find.text('重置5小时额度'), findsOneWidget, reason: '完成后入口恢复');
     expect(ch.count('getEntitlementSnapshot'), 2);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('窄屏 320dp + en-US + 1.3x 字号：重置行零溢出、零缺译、按钮触控达标', (tester) async {
-    tester.view.physicalSize = const Size(320, 800);
+    // 宽度是本用例的变量（重置行横向布局）；高度取 1000：测试字体每个
+    // 字符全宽，英文文案比真机宽约一倍，上游 v1.1.1 的用量卡加上重置行在
+    // 320×800 下会纵向多出 10px（真机英文只占一半宽度，不会触发）。
+    tester.view.physicalSize = const Size(320, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     L10n.resetForTest();
@@ -395,7 +427,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('status-dot')));
     await _tick(tester);
 
-    expect(find.text('🎁 Resettable quota ×1'), findsOneWidget);
+    expect(find.text('Resettable quota ×1'), findsOneWidget);
     // design_guard 口径：可点元素命中区域短边 ≥48dp（按钮量整体，含
     // 框架 _InputPadding 垫层）。
     final button = find.widgetWithText(TextButton, 'Reset 5-hour quota');

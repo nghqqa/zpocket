@@ -187,6 +187,7 @@ void main() {
         'ios/Runner/LockChannel.swift',
         'ios/Runner/AsrChannel.swift',
         'ios/Runner/TestChannel.swift',
+        'ios/Runner/PdfChannel.swift',
       ]) {
         expect(File(f).existsSync(), isTrue, reason: '$f 缺失');
       }
@@ -203,10 +204,11 @@ void main() {
         'LockChannel.attach',
         'AsrChannel.attach',
         'TestChannel.attach',
+        'PdfChannel.attach',
       ]) {
         expect(codeLines.contains(call), isTrue, reason: '$call 未接线');
       }
-      // flutter_local_notifications delegate（早前批次 高1b）：
+      // flutter_local_notifications delegate：
       // 插件不自动设 UNUserNotificationCenter delegate——缺失则 iOS 前台
       // 横幅/点击回调/冷启动 payload 全断（对抗审查乙）。
       expect(
@@ -231,13 +233,22 @@ void main() {
             (m) => m.group(1)!.contains('AppDelegate.swift in Sources'),
             orElse: () => throw StateError('解析不到 Runner 的 Sources 段'),
           );
-      for (final n in [
-        'ChannelsBasic.swift',
-        'NotifyChannel.swift',
-        'LockChannel.swift',
-        'AsrChannel.swift',
-        'TestChannel.swift',
-      ]) {
+      // 再收紧（桌面 4.2.0 新增原生文件）：不再手写文件清单——PdfChannel.swift 就是
+      // 不在清单里，Windows 全绿、macOS CI 才红（Cannot find 'PdfChannel' in
+      // scope）。按目录里实际存在的每个 Swift 文件逐个核对 Sources 段。
+      final swiftFiles = Directory('ios/Runner')
+          .listSync()
+          .whereType<File>()
+          .map((f) => f.uri.pathSegments.last)
+          .where((n) => n.endsWith('.swift'))
+          .toList()
+        ..sort();
+      expect(
+        swiftFiles,
+        containsAll(<String>['AppDelegate.swift', 'TestChannel.swift']),
+        reason: 'ios/Runner 目录枚举异常，逐文件核对会空转',
+      );
+      for (final n in swiftFiles) {
         expect(
           runnerSources.group(1)!.contains('$n in Sources */'),
           isTrue,
@@ -246,7 +257,7 @@ void main() {
       }
     });
 
-    test('通知 iOS 语义钉死（早前批次 高1a）', () {
+    test('通知 iOS 语义钉死', () {
       // 插件把「权限请求结果」当 initialize 返回值——按需请求形态下
       // iOS 恒 NO；若不把 iOS 返回值语义修正为「调用完成即就绪」，
       // _ready=false 会短路全部 post（对抗审查乙，插件源码级实证）。

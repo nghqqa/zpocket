@@ -171,6 +171,22 @@ Widget _host(AppState app) => AppStateScope(
   child: MaterialApp(theme: buildAppTheme(), home: const TaskCenterPage()),
 );
 
+/// 续订探针：记录页面发起订阅的次数（订阅本身以哨兵错误收尾即可）。
+class _ResumeProbeApp extends _SlowSwitchApp {
+  _ResumeProbeApp(super.drafts, super.queue);
+
+  int ensureCalls = 0;
+
+  @override
+  Future<ConversationSubscription> ensureConversation(
+    String sessionId, {
+    Object? seedCacheEntry,
+  }) async {
+    ensureCalls++;
+    throw StateError('probe: subscription stub');
+  }
+}
+
 void main() {
   testWidgets('push-first：慢切换期间会话页已在场转圈，桥就绪后加载', (
     tester,
@@ -232,6 +248,42 @@ void main() {
     expect(find.textContaining('工作区切换未完成'), findsOneWidget,
         reason: '错误文案进入 loading 态 _error');
     expect(find.text('重试'), findsOneWidget, reason: '重试按钮生效');
+    expect(tester.takeException(), isNull);
+  });
+
+  // 工作区打开被桌面拒绝后的处置：①错误态透出工作区层的具体原因（修复前
+  // 只有通用「工作区切换未完成」，用户不知道该去电脑上点开那个工作区）；
+  // ②此后目标工作区才就绪（后台 30s 慢档重驱动成功/用户按提示在电脑上
+  // 点开）时自动续订——修复前停在错误态，必须手点「重试」。
+  testWidgets('等待失败：透出具体原因；目标工作区就绪后自动续订', (tester) async {
+    tester.view.physicalSize = const Size(375, 806);
+    tester.view.devicePixelRatio = 1.0;
+    final app = _ResumeProbeApp(_MemoryDraftStore(), _MemoryQueueStore())
+      ..wsError = '电脑端窗口里没有打开这个工作区：请在电脑上点开它，或切换到其他工作区';
+    await tester.pumpWidget(_host(app));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.text('跨区任务'));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(
+      find.textContaining('电脑端窗口里没有打开这个工作区'),
+      findsOneWidget,
+      reason: '工作区层的人话档原样透出到页面错误态',
+    );
+    expect(app.ensureCalls, 0, reason: '前置：尚未发起订阅');
+    expect(find.text('重试'), findsOneWidget);
+
+    // 用户在电脑上点开该工作区：后台慢档重驱动成功——错误清除、目标桥落位。
+    app.wsError = null;
+    app.switchDone.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(app.ensureCalls, 1, reason: '修复前：工作区已就绪，页面仍停在错误态等人点重试');
+    expect(find.textContaining('电脑端窗口里没有打开这个工作区'), findsNothing);
+    expect(find.text('正在打开工作区…'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

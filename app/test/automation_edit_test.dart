@@ -784,7 +784,7 @@ void main() {
 
   // （复审）：monthly date 档表单没有「每 N 个月」输入——保存必须
   // 保留原 interval（修复前恒写 1，把「每 3 个月」静默降级成每月）。
-  testWidgets('F4：每月档保留原 interval（每 3 个月不降级成每月）', (tester) async {
+  testWidgets('每月档保留原 interval（每 3 个月不降级成每月）', (tester) async {
     tester.view.physicalSize = const Size(375, 806);
     tester.view.devicePixelRatio = 1.0;
     final channel = _EditChannel()

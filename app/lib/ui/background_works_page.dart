@@ -39,14 +39,18 @@ class BackgroundWorksPage extends StatelessWidget {
     _ => Icons.work_outline,
   };
 
-  static (Color, String) _statusOf(BuildContext context, String status) =>
-      switch (status) {
-        'running' => (context.colors.running, '执行中'),
-        'resultPending' => (context.colors.foregroundSubtle, '已完成待投递'),
-        'failed' => (context.colors.destructive, '失败'),
-        'cancelled' => (context.colors.foregroundSubtlest, '已取消'),
-        _ => (context.colors.foregroundSubtlest, status),
-      };
+  static (Color, String) _statusOf(
+    BuildContext context,
+    String status, {
+    bool parked = false,
+  }) => switch (status) {
+    'running' when parked => (context.colors.foregroundSubtle, '停驻'),
+    'running' => (context.colors.running, '执行中'),
+    'resultPending' => (context.colors.foregroundSubtle, '已完成待投递'),
+    'failed' => (context.colors.destructive, '失败'),
+    'cancelled' => (context.colors.foregroundSubtlest, '已取消'),
+    _ => (context.colors.foregroundSubtlest, status),
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -73,46 +77,108 @@ class BackgroundWorksPage extends StatelessWidget {
             key: const ValueKey('background-works-list'),
             padding: const EdgeInsets.symmetric(vertical: 8),
             itemCount: works.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 4),
+            separatorBuilder: (_, __) => Divider(
+              height: 1,
+              indent: 16,
+              endIndent: 16,
+              color: context.colors.border,
+            ),
             itemBuilder: (_, i) {
               final w = works[i];
               final workId = '${w['workId'] ?? ''}';
               final kind = '${w['kind'] ?? ''}';
               final status = '${w['status'] ?? ''}';
-              final (color, statusLabel) = _statusOf(context, status);
+              // （4.1.2 backgroundWorkSummarySchema.parked）：仅 running &&
+              // parked==true 展示停驻态，与活跃运行区分；取消门控不变。
+              final parked = status == 'running' && w['parked'] == true;
+              final (color, statusLabel) = _statusOf(
+                context,
+                status,
+                parked: parked,
+              );
               final cancellable =
                   status == 'running' && w['cancellable'] != false;
               // 3.19.0 起条目可带 resultSummary（终态 stderr/output 尾部，
               // ≤4096）——旧桌面缺席自动隐藏；列表副行零 RPC 零轮询。
               final summary = '${w['resultSummary'] ?? ''}'.trim();
+              final statusWidget = parked
+                  ? Container(
+                      key: ValueKey('background-work-parked-$workId'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: context.colors.card,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                        border: Border.all(
+                          color: color.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 5,
+                            height: 5,
+                            decoration: BoxDecoration(
+                              color: color,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            statusLabel,
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              fontWeight: FontWeight.w500,
+                              color: color,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : Text(
+                      statusLabel,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: AppType.uiCaption,
+                        fontWeight: status == 'running' || status == 'failed'
+                            ? FontWeight.w500
+                            : FontWeight.w400,
+                        color: color,
+                      ),
+                    );
+              // 标题独占首行，状态置次行（无截断且不可取消行不白占 44dp 空槽），
+              // 确保 320dp@1.3x 英文长状态如 "Done, awaiting delivery" 完整可读。
               final row = Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Icon(
-                    _iconOf(kind),
-                    size: 16,
-                    color: status == 'running' ? context.colors.running : color,
-                  ),
+                  Icon(_iconOf(kind), size: 16, color: color),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: Text(
-                      '${w['title'] ?? workId}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      translate: false,
-                      style: TextStyle(
-                        fontSize: AppType.uiBase,
-                        color: context.colors.foreground,
-                      ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${w['title'] ?? workId}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          translate: false,
+                          style: TextStyle(
+                            fontSize: AppType.uiBase,
+                            color: context.colors.foreground,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        statusWidget,
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Text(
-                    statusLabel,
-                    style: TextStyle(fontSize: AppType.uiCaption, color: color),
-                  ),
-                  // 右列固定 44px 槽（视觉复核建议：状态右缘不随有无取消钮
-                  // 跳变）；取消钮 40→44 对齐项目触控下限纪律。
-                  if (cancellable)
+                  if (cancellable) ...[
+                    const SizedBox(width: 4),
                     SizedBox(
                       width: 44,
                       height: 44,
@@ -120,20 +186,17 @@ class BackgroundWorksPage extends StatelessWidget {
                         key: ValueKey('background-work-cancel-$workId'),
                         padding: EdgeInsets.zero,
                         alignment: Alignment.center,
-                        iconSize: 16,
+                        iconSize: 18,
                         tooltip: '取消',
                         onPressed: () => onCancel(sessionId, workId),
                         icon: Icon(
-                          Icons.close,
-                          size: 16,
-                          color: context.colors.foregroundSubtle,
+                          Icons.stop_circle_outlined,
+                          size: 18,
+                          color: context.colors.destructive,
                         ),
                       ),
-                    )
-                  else
-                    // 空槽同高 44：running→终态时取消钮消失行高不跳变
-                    //（视觉复核 r2 建议①）。
-                    const SizedBox(width: 44, height: 44),
+                    ),
+                  ],
                 ],
               );
               // bash 行整行可点开输出详情（bg-bash-output-1，副行同属点按
@@ -145,10 +208,11 @@ class BackgroundWorksPage extends StatelessWidget {
                   ? null
                   : Padding(
                       key: ValueKey('background-work-summary-$workId'),
-                      padding: const EdgeInsets.only(
+                      padding: EdgeInsets.only(
                         left: 24,
-                        right: 44,
-                        bottom: 6,
+                        right: cancellable ? 44 : 0,
+                        top: 4,
+                        bottom: 2,
                       ),
                       child: Text(
                         summary,
@@ -184,12 +248,12 @@ class BackgroundWorksPage extends StatelessWidget {
                         ),
                       ),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        padding: const EdgeInsets.symmetric(vertical: 8),
                         child: cell,
                       ),
                     )
                   : Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
                       child: cell,
                     );
               return Padding(

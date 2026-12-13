@@ -68,4 +68,34 @@ void main() {
     expect(store.liveCollapsedByRow[4], isTrue);
     expect(store.seenRowKeys, contains('row-5'));
   });
+
+  test('pruneAfterRowShrink 保留 protectedRowIds 对应的滑出窗口文件卡缓存', () {
+    final store = ConversationViewStore();
+    store.fileCardOpen[10] = true;
+    store.fileCardItems[10] = [
+      {'path': 'lib/protected.dart'},
+    ];
+    store.fileCardFingerprints[10] = 'fp-10';
+
+    store.fileCardOpen[20] = true;
+    store.fileCardItems[20] = [
+      {'path': 'lib/evict.dart'},
+    ];
+    store.fileCardFingerprints[20] = 'fp-20';
+
+    store.pruneAfterRowShrink(
+      const [
+        {'rowId': 30, 'kind': 'userInput'},
+      ],
+      liveKeys: const {'k-30'},
+      protectedRowIds: const {10},
+    );
+
+    expect(store.fileCardOpen[10], isTrue);
+    expect(store.fileCardItems[10]?.single['path'], 'lib/protected.dart');
+    expect(store.fileCardFingerprints[10], 'fp-10');
+    expect(store.fileCardOpen.containsKey(20), isFalse);
+    expect(store.fileCardItems.containsKey(20), isFalse);
+    expect(store.fileCardFingerprints.containsKey(20), isFalse);
+  });
 }

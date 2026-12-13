@@ -22,9 +22,10 @@ repository, and each release is exported from there.
 Everything needed to build, audit and verify the app is published here: the
 full source of every release, build instructions, the change log, the signing
 fingerprint and checksums, and a public summary of the project's decisions
-([docs/decisions.md](docs/decisions.md)). The released APK is built from
-this tree, so nothing in the binaries is held back from the source, and each
-export is checked for credentials and sensitive strings before it is pushed.
+([docs/decisions.md](docs/decisions.md)). The released APKs, and the
+unsigned iOS IPA, are built from this tree, so nothing in the binaries is
+held back from the source, and each export is checked for credentials and
+sensitive strings before it is pushed.
 
 ## What that means for contributors
 
@@ -83,9 +84,12 @@ self-contained additive feature is welcome and may be merged after review.
 - Link the confirmed issue, and keep the pull request to that one feature.
 - No new production dependency unless it was agreed in the issue.
 - Follow the existing structure and visual language; user-facing strings in
-  both Chinese and English; include tests.
+  both Chinese and English; include tests. Keep Android and iOS behaviour
+  aligned unless the difference is one documented in the README's **iOS**
+  section.
 - `flutter analyze` and `flutter test` must pass inside `app/`. CI runs both
-  plus a debug build and a release compile, on Flutter 3.47.7. (CI needs
+  plus a debug build and a release compile (Android targets only — see
+  **iOS** under "Building from source"), on Flutter 3.47.7. (CI needs
   maintainer approval to run for first-time contributors.)
 - Describe what changed, why this approach, what you tested, and what you
   did not.
@@ -99,6 +103,15 @@ may be closed without review — please open an issue instead.
 
 See the **Build** section in the README (Flutter 3.47.x recommended;
 `flutter pub get && flutter build apk --split-per-abi`).
+
+**iOS.** `flutter build ios --release --no-codesign` needs macOS with Xcode.
+The result is an unsigned build that must be signed with your own Apple ID
+before it can be installed on an iPhone (see **iOS** in the README). CI only
+builds the Android target, so if a change touches iOS-specific code —
+`app/ios/`, or platform branches under `app/lib/` — say so in the pull
+request: the iOS build is verified by the maintainer, and the IPA of each
+release is built from the release tag by this repository's
+"iOS IPA (unsigned)" workflow.
 
 Note: this is an unofficial third-party client. Anything that depends on the
 official Web Remote Control protocol may need verification against the

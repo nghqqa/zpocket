@@ -2,6 +2,7 @@
 // 1. 默认极简规则：自动展示官方 GLM Coding Plan，并并行探测 GLM Start Plan
 //    （如夜间 3 亿 GLM-5.3-Flash 福利包——有激活额度时自动并排显示，无福利包时完全隐身）；
 //    未添加外部订阅时主面板零推广占位，对不需要的用户完全无感；
+//    官方团队版 Coding Plan 同理——账号有团队套餐才出卡，没有就不占位；
 // 2. 右上角轻量「+」入口原位切换「自定义用量速览」：
 //    - 统一列表拖动排序 + 独立开关控制显隐（非 GLM 用户可关闭官方卡片跳过 RPC；
 //      外部账号可临时隐藏不删 Key）；
@@ -19,6 +20,7 @@ import '../core/localized_text.dart';
 import '../core/official_account_quota.dart';
 import '../core/theme.dart';
 import '../core/usage_format.dart';
+import '../core/coding_plan_credits.dart';
 import '../core/usage_timezone.dart';
 import '../state/account_store.dart';
 import '../state/app_state.dart';
@@ -100,6 +102,28 @@ class _AccountStartSlot {
   final bool isDirect;
 }
 
+/// 团队版 Coding Plan 的额度槽（单账号与多账号共用；没有离线缓存、不走直连）。
+class _AccountTeamSlot {
+  const _AccountTeamSlot({
+    this.loading = false,
+    this.ent,
+    this.family = 'bigmodel',
+    this.fetchedAtMs,
+    this.refreshFailed = false,
+  });
+
+  final bool loading;
+  final Map<String, dynamic>? ent;
+  final String family;
+
+  /// 当前这份 [ent] 是什么时候取到的（刷新失败留旧数据时给「缓存于…」用）。
+  final int? fetchedAtMs;
+
+  /// 最近一次探测是否失败：失败时上面留着的是旧数据，展示必须降级成
+  /// 缓存态（灰点 +「缓存于…」），不能冒充刚取到的实时额度。
+  final bool refreshFailed;
+}
+
 class _UsageQuickSheet extends StatefulWidget {
   const _UsageQuickSheet({
     required this.externalClient,
@@ -150,6 +174,8 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
   bool _codingLoading = false;
   String? _codingError;
   Map<String, dynamic>? _codingEnt;
+  Map<String, dynamic>? _credits;
+  int _creditsGen = 0;
   Map<String, dynamic>? _codingToday;
   CachedOfficialQuota? _codingCached;
   String _codingFamily = 'bigmodel';
@@ -161,12 +187,6 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
   // 刷新）代际递增期间旧状态不可见，杜绝旧账号的重置入口串到新卡片上。
   CodingPlanResetStatus? _codingResetStatus;
   int _codingResetGen = -1;
-
-  // 机会申领节流：key = accountId|family|bridge；成功才记录时间戳
-  // （失败不吃掉节流窗），在飞请求同样抑制重发——挂起中的申领不能让
-  // 每次刷新都打一遍。
-  final Map<String, DateTime> _resetOpportunityAskedAt = {};
-  final Set<String> _resetOpportunityInFlight = {};
 
   // 核销在飞锁：确认框「取消/重置」双禁用防双发与路由弹穿（usage_page 同款）。
   final ValueNotifier<bool> _resetBusy = ValueNotifier(false);
@@ -182,9 +202,23 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
 
   // 多账号按 accountId 隔离的官方状态表与独立代际（切单个账号的来源绝不打断其余账号在途请求）
   final Map<String, _AccountCodingSlot> _multiCoding = {};
+  final Map<String, Map<String, dynamic>> _multiCredits = {};
+  final Map<String, int> _multiCreditsGen = {};
+  String? _creditsAccountId;
   final Map<String, _AccountStartSlot> _multiStart = {};
   final Map<String, int> _multiCodingGen = {};
   final Map<String, int> _multiStartGen = {};
+
+  // 官方 GLM Coding Plan 团队版：账号有团队套餐才出卡、没有就静默隐身
+  // （与 Start Plan 卡同一规则）。它跟着个人卡的开关走（自定义里不另设
+  // 开关——关掉官方卡片就不该再发任何官方请求）。来源家族自动探测，
+  // 不做手动切换。
+  _AccountTeamSlot _team = const _AccountTeamSlot();
+  int _teamGen = 0;
+  String? _teamAccountId;
+  final Map<String, _AccountTeamSlot> _multiTeam = {};
+  final Map<String, int> _multiTeamGen = {};
+
   final Map<String, String> _manualMultiCodingFamily = {};
   final Map<String, String> _manualMultiStartFamily = {};
 
@@ -207,9 +241,11 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
       _accountsLoading ||
       _codingLoading ||
       _startLoading ||
+      _team.loading ||
       _externalLoading ||
       _multiCoding.values.any((s) => s.loading) ||
-      _multiStart.values.any((s) => s.loading);
+      _multiStart.values.any((s) => s.loading) ||
+      _multiTeam.values.any((s) => s.loading);
 
   int _nextMultiCodingGen(String accountId) {
     final next = (_multiCodingGen[accountId] ?? 0) + 1;
@@ -220,6 +256,12 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
   int _nextMultiStartGen(String accountId) {
     final next = (_multiStartGen[accountId] ?? 0) + 1;
     _multiStartGen[accountId] = next;
+    return next;
+  }
+
+  int _nextMultiTeamGen(String accountId) {
+    final next = (_multiTeamGen[accountId] ?? 0) + 1;
+    _multiTeamGen[accountId] = next;
     return next;
   }
 
@@ -332,6 +374,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     final aGen = ++_accountsGen;
     final cGen = ++_codingGen;
     final sGen = ++_startGen;
+    final tGen = ++_teamGen;
     if (!_accountsLoaded) {
       setState(() => _accountsLoading = true);
     }
@@ -353,6 +396,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
 
     final singleAccount = accounts.isNotEmpty ? accounts.first : null;
     final singleAccountId = app.activeAccountId ?? singleAccount?.id;
+    _syncCreditsAccount(singleAccountId);
     final codingOn = layout.isOfficialCardVisible(
       kUsageCardOfficialCoding,
       isMultiAccount: false,
@@ -370,12 +414,26 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
       _lastOnlineBridgesSig = _onlineBridgesSignature(app);
       _multiCoding.clear();
       _multiStart.clear();
+      _multiTeam.clear();
       _codingLoading = codingOn;
       _codingError = null;
       _codingCached = null;
       _startLoading = startOn;
       _startError = null;
       _startDirect = false;
+      // 团队卡刷新期间留住上一份数据（有数据才出卡，清掉会让卡片闪没）；
+      // 换了账号就不留——上一个账号的团队额度不能挂在新账号名下。
+      _team = _AccountTeamSlot(
+        loading: codingOn,
+        ent: codingOn && _teamAccountId == singleAccountId
+            ? _team.ent
+            : null,
+        family: _team.family,
+        fetchedAtMs: codingOn && _teamAccountId == singleAccountId
+            ? _team.fetchedAtMs
+            : null,
+      );
+      _teamAccountId = singleAccountId;
       if (!codingOn) {
         _codingEnt = null;
         _codingToday = null;
@@ -384,26 +442,41 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         _startEnt = null;
       }
     });
-    await Future.wait([
-      if (codingOn)
-        _loadCoding(
-          app,
-          cGen,
-          layout,
-          accountId: singleAccountId,
-          account: singleAccount,
-        ),
-      if (startOn)
-        _loadStart(
-          app,
-          sGen,
-          layout,
-          accountId: singleAccountId,
-          account: singleAccount,
-          force: force,
-        ),
-    ]);
-    if (mounted && (cGen == _codingGen || sGen == _startGen)) {
+    // 团队探测依赖个人档结果（个人档在线有额度就不问团队档），
+    // 所以把个人档请求挂成 future 交给 _loadTeam await。
+    final codingFuture = codingOn
+        ? _loadCoding(
+            app,
+            cGen,
+            layout,
+            accountId: singleAccountId,
+            account: singleAccount,
+          )
+        : null;
+    final startFuture = startOn
+        ? _loadStart(
+            app,
+            sGen,
+            layout,
+            accountId: singleAccountId,
+            account: singleAccount,
+            force: force,
+          )
+        : null;
+    final teamFuture = codingOn
+        ? _loadTeam(
+            app,
+            tGen,
+            accountId: singleAccountId,
+            account: singleAccount,
+            codingFuture: codingFuture,
+          )
+        : null;
+    await Future.wait([?codingFuture, ?startFuture, ?teamFuture]);
+    if (mounted &&
+        (cGen == _codingGen ||
+            sGen == _startGen ||
+            tGen == _teamGen)) {
       setState(() => _updatedAt = DateTime.now());
     }
   }
@@ -532,6 +605,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     final aGen = ++_accountsGen;
     final cGen = ++_codingGen;
     final sGen = ++_startGen;
+    final tGen = ++_teamGen;
     final eGen = ++_externalGen;
     setState(() {
       _accountsLoading = true;
@@ -568,6 +642,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
 
     final singleAccount = accounts.isNotEmpty ? accounts.first : null;
     final singleAccountId = app.activeAccountId ?? singleAccount?.id;
+    _syncCreditsAccount(singleAccountId);
     final codingOn = layout.isOfficialCardVisible(
       kUsageCardOfficialCoding,
       isMultiAccount: false,
@@ -585,12 +660,26 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
       _lastOnlineBridgesSig = _onlineBridgesSignature(app);
       _multiCoding.clear();
       _multiStart.clear();
+      _multiTeam.clear();
       _codingLoading = codingOn;
       _codingError = null;
       _codingCached = null;
       _startLoading = startOn;
       _startError = null;
       _startDirect = false;
+      // 团队卡刷新期间留住上一份数据（有数据才出卡，清掉会让卡片闪没）；
+      // 换了账号就不留——上一个账号的团队额度不能挂在新账号名下。
+      _team = _AccountTeamSlot(
+        loading: codingOn,
+        ent: codingOn && _teamAccountId == singleAccountId
+            ? _team.ent
+            : null,
+        family: _team.family,
+        fetchedAtMs: codingOn && _teamAccountId == singleAccountId
+            ? _team.fetchedAtMs
+            : null,
+      );
+      _teamAccountId = singleAccountId;
       if (!codingOn) {
         _codingEnt = null;
         _codingToday = null;
@@ -599,28 +688,45 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         _startEnt = null;
       }
     });
+    final codingFuture = codingOn
+        ? _loadCoding(
+            app,
+            cGen,
+            layout,
+            accountId: singleAccountId,
+            account: singleAccount,
+          )
+        : null;
+    final startFuture = startOn
+        ? _loadStart(
+            app,
+            sGen,
+            layout,
+            accountId: singleAccountId,
+            account: singleAccount,
+            force: force,
+          )
+        : null;
+    final teamFuture = codingOn
+        ? _loadTeam(
+            app,
+            tGen,
+            accountId: singleAccountId,
+            account: singleAccount,
+            codingFuture: codingFuture,
+          )
+        : null;
     await Future.wait([
-      if (codingOn)
-        _loadCoding(
-          app,
-          cGen,
-          layout,
-          accountId: singleAccountId,
-          account: singleAccount,
-        ),
-      if (startOn)
-        _loadStart(
-          app,
-          sGen,
-          layout,
-          accountId: singleAccountId,
-          account: singleAccount,
-          force: force,
-        ),
+      ?codingFuture,
+      ?startFuture,
+      ?teamFuture,
       externalFuture,
     ]);
     if (mounted &&
-        (cGen == _codingGen || sGen == _startGen || eGen == _externalGen)) {
+        (cGen == _codingGen ||
+            sGen == _startGen ||
+            tGen == _teamGen ||
+            eGen == _externalGen)) {
       setState(() => _updatedAt = DateTime.now());
     }
   }
@@ -634,6 +740,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     final validIds = {for (final a in accounts) a.id};
     final codingGens = <String, int>{};
     final startGens = <String, int>{};
+    final teamGens = <String, int>{};
     setState(() {
       _accounts = accounts;
       _accountsLoading = false;
@@ -641,8 +748,14 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
       _lastOnlineBridgesSig = _onlineBridgesSignature(app);
       _codingLoading = false;
       _startLoading = false;
+      // 进入多账号形态：单账号团队槽整块退役。被这次代际丢弃的在途
+      // _loadTeam 不会回来清它自己设的 loading=true，留着会让 _anyLoading
+      // 恒真、刷新钮永久禁用。
+      _team = const _AccountTeamSlot();
+      _teamAccountId = null;
       _multiCoding.removeWhere((k, _) => !validIds.contains(k));
       _multiStart.removeWhere((k, _) => !validIds.contains(k));
+      _multiTeam.removeWhere((k, _) => !validIds.contains(k));
       for (final acc in accounts) {
         final cCardId = usageCardOfficialCodingId(acc.id);
         final sCardId = usageCardOfficialStartId(acc.id);
@@ -654,8 +767,19 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
                 _detectDefaultFamily(app, account: acc),
             isOnline: app.onlineBridgeForAccount(acc.id) != null,
           );
+          // 团队卡跟着个人卡：一并探测；刷新期间留住上一份数据
+          // （有数据才出卡，清掉会让卡片闪没）。
+          teamGens[acc.id] = _nextMultiTeamGen(acc.id);
+          final prevTeam = _multiTeam[acc.id];
+          _multiTeam[acc.id] = _AccountTeamSlot(
+            loading: true,
+            ent: prevTeam?.ent,
+            family: prevTeam?.family ?? 'bigmodel',
+            fetchedAtMs: prevTeam?.fetchedAtMs,
+          );
         } else {
           _multiCoding.remove(acc.id);
+          _multiTeam.remove(acc.id);
         }
         if (layout.isOfficialCardVisible(sCardId, isMultiAccount: true)) {
           startGens[acc.id] = _nextMultiStartGen(acc.id);
@@ -669,11 +793,22 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         }
       }
     });
-    await Future.wait([
-      for (final acc in accounts) ...[
-        if (codingGens.containsKey(acc.id))
-          _loadAccountCodingSlot(app, acc, codingGens[acc.id]!, layout),
-        if (startGens.containsKey(acc.id))
+    // 团队探测依赖个人档结果：先挂出个人档 future，团队槽 await 它。
+    final codingFutures = <String, Future<void>>{};
+    final pending = <Future<void>>[];
+    for (final acc in accounts) {
+      if (codingGens.containsKey(acc.id)) {
+        final future = _loadAccountCodingSlot(
+          app,
+          acc,
+          codingGens[acc.id]!,
+          layout,
+        );
+        codingFutures[acc.id] = future;
+        pending.add(future);
+      }
+      if (startGens.containsKey(acc.id)) {
+        pending.add(
           _loadAccountStartSlot(
             app,
             acc,
@@ -681,8 +816,22 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
             layout,
             force: force,
           ),
-      ],
-    ]);
+        );
+      }
+    }
+    for (final acc in accounts) {
+      if (teamGens.containsKey(acc.id)) {
+        pending.add(
+          _loadAccountTeamSlot(
+            app,
+            acc,
+            teamGens[acc.id]!,
+            codingFuture: codingFutures[acc.id],
+          ),
+        );
+      }
+    }
+    await Future.wait(pending);
   }
 
   Future<Map<String, dynamic>?> _callEnt(
@@ -698,8 +847,11 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
             {
               'includeSubscription': true,
               ...codingPlanScope(fam, kind),
-              'allowDisabledPreferredProvider': true,
-            },
+            'allowDisabledPreferredProvider': true,
+            // 官方每个额度查询都带（会话页额度卡同口径）。
+            'requirePreferredProvider': true,
+            'allowEnvApiKey': false,
+          },
           ],
           timeout: const Duration(seconds: 20),
         )
@@ -759,6 +911,31 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     return extractStartPlanWindows(ent).isNotEmpty;
   }
 
+  /// 个人档是不是官方明确回答「这个账号没有个人套餐」（not_configured /
+  /// no_plan）。团队账号问个人档恒得 not_configured，这种槽位本身没有
+  /// 可展示的信息；团队卡有数据时由它顶替个人卡。
+  bool _personalSlotLooksUnavailable({
+    required bool loading,
+    required String? error,
+    required Map<String, dynamic>? ent,
+    CachedOfficialQuota? cached,
+  }) {
+    if (loading || error != null || cached != null) return false;
+    final reason = _reasonOf(ent);
+    return reason == 'not_configured' || reason == 'no_plan';
+  }
+
+  /// 个人档在线响应是否带额度数据。官方同一时刻只有一档「当前套餐」：
+  /// 个人档有数据 ⇒ 团队档必然查不到，不必再发团队请求。
+  bool _personalSlotHasLiveQuota({
+    required bool loading,
+    required String? error,
+    required Map<String, dynamic>? ent,
+  }) {
+    if (loading || error != null) return false;
+    return _hasOfficialQuotaData(ent);
+  }
+
   /// 从 `getCodingPlanUsageSnapshot` 提取今日活跃摘要：
   /// 官方桌面契约位于 `todayCp['activity']['summary']`（峰值键为 `peakDailyTokens`）；
   /// 同步兼容历史/轻量夹具的顶层 `todayCp['summary']` 与 `peakTokens`。
@@ -793,41 +970,48 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         : null;
     final fiveH = findQuotaLimit(limits, tokenKind: true, unit: 3, number: 5);
     final weekly = findQuotaLimit(limits, tokenKind: true, unit: 6);
-    final toolLimit = findQuotaLimit(limits, tokenKind: false);
+    final toolLimit = monthlyToolQuotaLimit(limits);
 
     int? resetMsOf(Map<String, dynamic>? m) {
       final raw = m?['nextResetTime'];
       return raw is num && raw.isFinite ? raw.toInt() : null;
     }
 
+    // percentage 缺失（quotaRemainingOrNull 为 null）的窗口不进缓存：
+    // CachedQuotaWindow.remainingPercent 只能是 double，写 0 会在离线时
+    // 冒充「已用尽」，与实时卡的「--」口径不一致。
+    final fiveHPct = quotaRemainingOrNull(fiveH);
+    final weeklyPct = quotaRemainingOrNull(weekly);
+    final toolPct = quotaRemainingOrNull(toolLimit);
+    final mcpPct = quotaRemainingOrNull(mcpAggregate);
     final windows = <CachedQuotaWindow>[
-      if (fiveH != null)
+      if (fiveH != null && fiveHPct != null)
         CachedQuotaWindow(
-          label: '5 小时窗口',
-          remainingPercent: quotaRemainingPercent(fiveH),
+          label: '5 小时',
+          remainingPercent: fiveHPct,
           resetAtMs: resetMsOf(fiveH),
           colorSlot: 0,
         ),
-      if (weekly != null)
+      if (weekly != null && weeklyPct != null)
         CachedQuotaWindow(
-          label: '每周配额',
-          remainingPercent: quotaRemainingPercent(weekly),
+          label: '每周',
+          remainingPercent: weeklyPct,
           resetAtMs: resetMsOf(weekly),
           colorSlot: 1,
         ),
-      if (toolLimit != null)
+      if (toolLimit != null && toolPct != null)
         CachedQuotaWindow(
-          label: '每月工具调用',
-          remainingPercent: quotaRemainingPercent(toolLimit),
+          label: '工具调用',
+          remainingPercent: toolPct,
           resetAtMs: resetMsOf(toolLimit),
           colorSlot: 2,
         ),
-      if (mcpAggregate != null)
+      if (mcpAggregate != null && mcpPct != null)
         CachedQuotaWindow(
-          label: 'MCP 额度',
-          remainingPercent: quotaRemainingPercent(mcpAggregate),
+          label: 'ZCode MCP',
+          remainingPercent: mcpPct,
           resetAtMs: resetMsOf(mcpAggregate),
-          colorSlot: 5,
+          colorSlot: 4,
         ),
     ];
     if (windows.isEmpty) return null;
@@ -957,6 +1141,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         _codingLoading = false;
         _codingError = null;
       });
+      unawaited(_loadCredits(app));
     } catch (_) {
       final cached = accountId != null
           ? app.uiPrefs.officialQuotaFor(accountId)
@@ -1056,6 +1241,58 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     }
   }
 
+  /// 单账号切换时立即作废旧账号的加油包，旧响应也不得落回来；同账号
+  /// 刷新保留上一份，避免每次刷新都闪没。
+  void _syncCreditsAccount(String? accountId) {
+    if (_creditsAccountId == accountId) return;
+    _creditsAccountId = accountId;
+    _credits = null;
+    _creditsGen++;
+  }
+
+  /// 速览的加油包格与个人额度同页刷新；失败、灰度关闭或非个人套餐都
+  /// 不增加格子。多账号按账号与家族隔离，慢响应不串到另一张卡。
+  Future<void> _loadCredits(AppState app, {StoredAccount? account}) async {
+    final accountId = account?.id;
+    // 多账号的加油包查询并行进行，代际必须也按账号分桶；共享一个 gen 会
+    // 让后完成的账号把先发起账号的结果误判成过期，最终只剩一张卡有余额。
+    final gen = accountId == null
+        ? ++_creditsGen
+        : (_multiCreditsGen[accountId] =
+              (_multiCreditsGen[accountId] ?? 0) + 1);
+    final bridge = account == null
+        ? app.bridge
+        : app.onlineBridgeForAccount(account.id);
+    if (bridge == null) return;
+    final family = account == null
+        ? _codingFamily
+        : (_multiCoding[account.id]?.family ?? 'bigmodel');
+    final providerId = 'account:$family-individual-coding-plan';
+    final ent = account == null ? _codingEnt : _multiCoding[account.id]?.ent;
+    final result = await readCodingPlanCredits(
+      bridge,
+      preferredProviderId: providerId,
+      accountAccess: codingPlanScope(family, 'individual-coding-plan')['accountAccess']
+          as Map<String, dynamic>,
+      entitlement: ent,
+    );
+    if (!mounted ||
+        (accountId == null
+            ? gen != _creditsGen
+            : gen != _multiCreditsGen[accountId])) {
+      return;
+    }
+    setState(() {
+      if (accountId == null) {
+        _credits = result;
+      } else if (result == null) {
+        _multiCredits.remove(accountId);
+      } else {
+        _multiCredits[accountId] = result;
+      }
+    });
+  }
+
   Future<void> _loadAccountCodingSlot(
     AppState app,
     StoredAccount account,
@@ -1149,6 +1386,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
           resetStatus: _multiCoding[account.id]?.resetStatus,
         );
       });
+      unawaited(_loadCredits(app, account: account));
     } catch (_) {
       final cached = app.uiPrefs.officialQuotaFor(account.id);
       if (!mounted || gen != _multiCodingGen[account.id]) return;
@@ -1218,10 +1456,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
       );
       if (!_resetGenLive(gen, isMulti, accountId)) return;
       final status = res is Map
-          ? CodingPlanResetStatus.parse(
-              res.cast<String, dynamic>(),
-              now: DateTime.now(),
-            )
+          ? CodingPlanResetStatus.parse(res.cast<String, dynamic>())
           : null;
       if (!mounted) return;
       setState(() {
@@ -1254,10 +1489,42 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     );
   }
 
-  /// 申领一次重置机会（官方 requestCodingPlanResetOpportunity）：按
-  /// bridge+账号+family 10 分钟节流；成功才记录节流时间戳（失败不吃掉
-  /// 节流窗，usage_page 同款语义），在飞请求同样抑制重发。granted=true
-  /// 时在同一代际内再刷一次状态，让新机会立即上屏。全程非阻塞。
+  /// 节流/核销轨迹的分桶键（usage_page 同构）：账号 + 套餐来源。单账号
+  /// 取活动档案的账号 id——与用量页共用同一桶，跨入口不重复申领、不双核
+  /// 销；多账号逐 slot 传各自 accountId。
+  String _resetScopeKey(String family, String? accountId) => resetScopeKey(
+    codingPlanScope(family, 'individual-coding-plan'),
+    accountId:
+        accountId ??
+        resetAccountId(AppStateScope.of(context).activeProfile),
+  );
+
+  /// 当前上屏的重置状态（baseline 用）：单账号绑代际，多账号取 slot。
+  CodingPlanResetStatus? _resetStatusOf(String? accountId) => accountId == null
+      ? (_codingResetGen == _codingGen ? _codingResetStatus : null)
+      : _multiCoding[accountId]?.resetStatus;
+
+  /// 对账用：拉一份最新状态但不落 UI（Ledger.admit 只读对账，不惊动卡片）。
+  Future<CodingPlanResetStatus?> _reconcileResetStatus(
+    dynamic bridge,
+    String family,
+  ) async {
+    final res = await bridge.channels.call(
+      Channels.usageStats,
+      'getCodingPlanResetStatus',
+      [codingPlanScope(family, 'individual-coding-plan')],
+      timeout: const Duration(seconds: 15),
+    );
+    return res is Map
+        ? CodingPlanResetStatus.parse(res.cast<String, dynamic>())
+        : null;
+  }
+
+  /// 申领一次重置机会（官方 requestCodingPlanResetOpportunity）：节流、
+  /// 在飞抑制与失败重试复用幂等键统一在进程级 ResetOpportunityGate
+  /// （按账号+套餐来源分桶，usage_page 同一套协调器——退出弹层再进也不
+  /// 绕开冷却）。真正发出请求且 granted=true 时在同一代际内再刷一次状态，
+  /// 让新机会立即上屏。全程非阻塞（调用方 unawaited）。
   Future<void> _maybeRequestResetOpportunity(
     dynamic bridge, {
     required String family,
@@ -1265,31 +1532,25 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     required bool isMulti,
     String? accountId,
   }) async {
-    final key = '$accountId|$family|${identityHashCode(bridge)}';
-    final last = _resetOpportunityAskedAt[key];
-    final throttled =
-        last != null &&
-        DateTime.now().difference(last) < const Duration(minutes: 10);
-    if (throttled || _resetOpportunityInFlight.contains(key)) return;
-    _resetOpportunityInFlight.add(key);
+    final scope = codingPlanScope(family, 'individual-coding-plan');
+    final gate = ResetOpportunityGate.forScope(
+      _resetScopeKey(family, accountId),
+    );
+    var granted = false;
     try {
-      final res = await bridge.channels.call(
-        Channels.usageStats,
-        'requestCodingPlanResetOpportunity',
-        [
-          {
-            ...codingPlanScope(family, 'individual-coding-plan'),
-            'idempotencyKey': createResetIdempotencyKey(
-              math.Random(),
-              DateTime.now(),
-            ),
-          },
-        ],
-        timeout: const Duration(seconds: 15),
-      );
-      _resetOpportunityAskedAt[key] = DateTime.now();
-      final granted = res is Map && res['granted'] == true;
-      if (!granted || !_resetGenLive(gen, isMulti, accountId)) return;
+      final sent = await gate.request(math.Random(), (key) async {
+        final res = await bridge.channels.call(
+          Channels.usageStats,
+          'requestCodingPlanResetOpportunity',
+          [
+            {...scope, 'idempotencyKey': key},
+          ],
+          timeout: const Duration(seconds: 15),
+        );
+        granted = res is Map && res['granted'] == true;
+        return res;
+      });
+      if (!sent || !granted || !_resetGenLive(gen, isMulti, accountId)) return;
       await _fetchCodingResetStatus(
         bridge,
         family: family,
@@ -1299,8 +1560,6 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
       );
     } catch (e) {
       debugPrint('[usage-reset] quick_sheet opportunity failed: $e');
-    } finally {
-      _resetOpportunityInFlight.remove(key);
     }
   }
 
@@ -1344,9 +1603,12 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     );
   }
 
-  /// 核销一次 5 小时重置（单/多账号共用）：busy 锁防双发；成功后只关
-  /// 确认框这一层自己打开的路由——速览弹层保持打开就地刷新（无脑双
-  /// pop 会把弹层或页面本体弹穿，usage_page 的 ModalRoute.isCurrent 收口）。
+  /// 核销一次 5 小时重置（单/多账号共用，usage_page 同款 Ledger 契约）：
+  /// 进程级 ResetUseLedger 按账号+来源+窗口分桶——admit 先对账（上一次
+  /// 结果未明先拉最新状态：已生效/已无机会就不再发；结果仍未明才复用原
+  /// 幂等键，服务端按键去重不会多扣），used=true 才了结键，失败保留键供
+  /// 重试。busy 锁防双发；成功后只关确认框这一层自己打开的路由——速览
+  /// 弹层保持打开就地刷新（无脑双 pop 会把弹层或页面本体弹穿）。
   Future<void> _useCodingPlanReset({
     required dynamic bridge,
     required String family,
@@ -1355,43 +1617,77 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
   }) async {
     if (bridge == null || _resetBusy.value) return;
     final messenger = ScaffoldMessenger.of(context);
+    final ledger = ResetUseLedger.of(
+      _resetScopeKey(family, accountId),
+      'FIVE_HOUR',
+    );
     _resetBusy.value = true;
     try {
-      final res = await bridge.channels.call(
-        Channels.usageStats,
-        'useCodingPlanReset',
-        [
-          {
-            ...codingPlanScope(family, 'individual-coding-plan'),
-            'idempotencyKey': createResetIdempotencyKey(
-              math.Random(),
-              DateTime.now(),
-            ),
-            'resetType': 'FIVE_HOUR',
-          },
-        ],
-        timeout: const Duration(seconds: 15),
+      final admission = await ledger.admit(
+        reconcile: () => _reconcileResetStatus(bridge, family),
+        resetType: 'FIVE_HOUR',
       );
-      final used = res is Map && res['used'] == true;
+      if (!mounted) return;
+      final key = admission.idempotencyKey;
+      if (key == null) {
+        // 被拦下（在飞/已生效/已无机会）：同样只关自己开的确认框再提示
+        // ——SnackBar 画在弹层底下，确认框不关就整个被盖住。
+        if (dialogContext.mounted) _popRouteIfCurrent(dialogContext);
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(tr(admission.hint!)),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+        return;
+      }
+      ledger.begin(
+        baselineUsedAt: _resetStatusOf(
+          accountId,
+        )?.usedAtOf('FIVE_HOUR'),
+      );
+      var used = false;
+      Object? error;
+      try {
+        final res = await bridge.channels.call(
+          Channels.usageStats,
+          'useCodingPlanReset',
+          [
+            {
+              ...codingPlanScope(family, 'individual-coding-plan'),
+              'idempotencyKey': key,
+              'resetType': 'FIVE_HOUR',
+            },
+          ],
+          timeout: const Duration(seconds: 15),
+        );
+        // 官方 used 只会是 true：其余形状按协议错误处理，不当成功。
+        used = res is Map && res['used'] == true;
+      } catch (e) {
+        error = e;
+        debugPrint('[usage-reset] quick_sheet use failed: $e');
+      }
+      ledger.end();
+      // used=true 才了结这一次核销；失败保留幂等键，重试时服务端按键去重。
+      if (used) ledger.complete();
       if (!mounted) return;
       // 确认框可能已被系统返回键提前关掉——按路由实际形态只弹自己开的层。
       if (dialogContext.mounted) {
         _popRouteIfCurrent(dialogContext); // 关确认框（且只关它）
       }
       if (!used) {
+        // 我方速览弹层语义（对齐 usage_quick_reset_test「失败不刷新」）：
+        // 失败不自动重拉状态；若请求其实已被服务端处理，下次点入 admit
+        // 会先对账拦截，不会多扣一张机会。
+        if (error != null) {
+          debugPrint('[usage-reset] quick_sheet use $family failed: $error');
+        }
         messenger.showSnackBar(const SnackBar(content: Text('重置失败，请重试')));
         return;
       }
       messenger.showSnackBar(const SnackBar(content: Text('已重置，额度刷新中')));
       final app = AppStateScope.of(context);
       await _refreshOfficialAfterReset(app: app, accountId: accountId);
-    } catch (e) {
-      debugPrint('[usage-reset] quick_sheet use failed: $e');
-      if (!mounted) return;
-      if (dialogContext.mounted) {
-        _popRouteIfCurrent(dialogContext);
-      }
-      messenger.showSnackBar(const SnackBar(content: Text('重置失败，请重试')));
     } finally {
       // 页面可能已 dispose（返回键关弹层再退出）——已 dispose 的
       // ValueNotifier 写值在 debug 会 assert。
@@ -1542,6 +1838,146 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     });
   }
 
+  /// 问团队版额度：默认家族答「未配置／无套餐／未登录」就换另一家再问
+  /// 一次（个人卡同款回落）。
+  ///
+  /// [individualFamily] 是个人档在线带数据的那个家族：官方每个家族
+  /// （BigModel／Z.AI）同一时刻各只有一档当前套餐，那一家的团队档必然
+  /// 查不到——起步与回落都跳过它，只问另一家。不能整轮不问：BigModel
+  /// 团队＋Z.AI 个人这种跨家族组合下，团队套餐就在另一家。
+  Future<({Map<String, dynamic>? ent, String family})> _fetchTeamEnt(
+    dynamic bridge,
+    String family, {
+    String? individualFamily,
+  }) async {
+    if (family == individualFamily) {
+      family = individualFamily == 'bigmodel' ? 'zai' : 'bigmodel';
+    }
+    var ent = await _callEnt(bridge, family, 'team-coding-plan');
+    final reason = _reasonOf(ent);
+    if (reason == 'not_configured' ||
+        reason == 'no_plan' ||
+        reason == 'not_authenticated') {
+      final altFamily = family == 'bigmodel' ? 'zai' : 'bigmodel';
+      if (altFamily == individualFamily) return (ent: ent, family: family);
+      final alt = await _callEnt(bridge, altFamily, 'team-coding-plan');
+      if (alt != null && _reasonOf(alt).isEmpty) {
+        return (ent: alt, family: altFamily);
+      }
+    }
+    return (ent: ent, family: family);
+  }
+
+  /// 这次读到的团队额度；没连上电脑或读取失败返回 null（调用方留旧数据）。
+  /// 团队额度没有离线缓存，也不走手机直连。
+  Future<({Map<String, dynamic>? ent, String family})?> _probeTeamEnt(
+    dynamic bridge,
+    String family, {
+    String? individualFamily,
+  }) async {
+    if (bridge == null) return null;
+    try {
+      return await _fetchTeamEnt(
+        bridge,
+        family,
+        individualFamily: individualFamily,
+      );
+    } catch (e) {
+      // 团队号首载失败时既无提示也无日志，排查只能靠这一行（不带任何
+      // 账号/设备标识）。
+      debugPrint('[usage] team quota probe failed: $e');
+      return null;
+    }
+  }
+
+  /// 团队版额度（单账号）。这张卡只在有数据时出现：离线或读取失败时
+  /// 留住刷新前的那一份（没有就不出卡），不报错、不占位。
+  ///
+  /// [codingFuture] 是同一轮个人档请求：先等它出结果——个人档在线带额度
+  /// 数据的那个家族，当前套餐就是个人档，团队档必然查不到（官方每个家族
+  /// 同一时刻各只有一档），那一家的团队请求不发，另一家照问。
+  Future<void> _loadTeam(
+    AppState app,
+    int gen, {
+    String? accountId,
+    StoredAccount? account,
+    Future<void>? codingFuture,
+  }) async {
+    if (codingFuture != null) await codingFuture;
+    if (!mounted || gen != _teamGen) return;
+    final bridge =
+        app.bridge ??
+        (accountId != null ? app.onlineBridgeForAccount(accountId) : null);
+    final fetched = await _probeTeamEnt(
+      bridge,
+      _detectDefaultFamily(app, account: account),
+      individualFamily: _personalSlotHasLiveQuota(
+        loading: _codingLoading,
+        error: _codingError,
+        ent: _codingEnt,
+      )
+          ? _codingFamily
+          : null,
+    );
+    if (!mounted || gen != _teamGen) return;
+    setState(() {
+      if (fetched == null) {
+        // 刷新失败：留住上一份，但记下它是旧的、这次没取到。
+        _team = _AccountTeamSlot(
+          ent: _team.ent,
+          family: _team.family,
+          fetchedAtMs: _team.fetchedAtMs,
+          refreshFailed: _team.ent != null,
+        );
+      } else {
+        _team = _AccountTeamSlot(
+          ent: fetched.ent,
+          family: fetched.family,
+          fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
+    });
+  }
+
+  /// 团队版额度（多账号按账号隔离；[codingFuture] 语义同 [_loadTeam]）。
+  Future<void> _loadAccountTeamSlot(
+    AppState app,
+    StoredAccount account,
+    int gen, {
+    Future<void>? codingFuture,
+  }) async {
+    if (codingFuture != null) await codingFuture;
+    if (!mounted || gen != _multiTeamGen[account.id]) return;
+    final coding = _multiCoding[account.id];
+    final fetched = await _probeTeamEnt(
+      app.onlineBridgeForAccount(account.id),
+      _detectDefaultFamily(app, account: account),
+      individualFamily: _personalSlotHasLiveQuota(
+        loading: coding?.loading ?? false,
+        error: coding?.error,
+        ent: coding?.ent,
+      )
+          ? coding!.family
+          : null,
+    );
+    if (!mounted || gen != _multiTeamGen[account.id]) return;
+    setState(() {
+      final prev = _multiTeam[account.id];
+      _multiTeam[account.id] = fetched == null
+          ? _AccountTeamSlot(
+              ent: prev?.ent,
+              family: prev?.family ?? 'bigmodel',
+              fetchedAtMs: prev?.fetchedAtMs,
+              refreshFailed: prev?.ent != null,
+            )
+          : _AccountTeamSlot(
+              ent: fetched.ent,
+              family: fetched.family,
+              fetchedAtMs: DateTime.now().millisecondsSinceEpoch,
+            );
+    });
+  }
+
   Future<void> _loadExternal(
     Map<String, ExternalQuotaProviderConfig> configs,
     int gen, {
@@ -1600,18 +2036,6 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     return '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
   }
 
-  /// 紧凑网格里的重置时间：同日保留 HH:mm（如 22:52），跨日取 MM-DD（如 11-27），
-  /// 与电脑端速览一致，避免手机两列网格中时间被省略号截断。
-  String _compactResetLabel(String raw) {
-    final s = raw.trim();
-    if (s.isEmpty) return '';
-    final spaceIdx = s.indexOf(' ');
-    if (spaceIdx > 0 && s.contains('-')) {
-      return s.substring(0, spaceIdx);
-    }
-    return s;
-  }
-
   Widget _statusDot(Color color) => Container(
     width: 7,
     height: 7,
@@ -1621,24 +2045,28 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
   Widget _quotaCell(
     BuildContext context, {
     required String label,
-    required double remainingPercent,
+    required double? remainingPercent,
     required Color accentColor,
     String resetText = '',
   }) {
     final c = context.colors;
-    final pct = remainingPercent.clamp(0.0, 100.0);
-    final barColor = pct <= 10
+    final pct = remainingPercent?.clamp(0.0, 100.0);
+    final barColor = pct == null
+        ? accentColor
+        : pct <= 10
         ? c.destructive
         : pct <= 25
         ? c.warning
         : accentColor;
-    final pctLabel = pct == pct.roundToDouble()
-        ? '${pct.round()}%'
-        : '${pct.toStringAsFixed(1)}%';
-    final compactReset = _compactResetLabel(resetText);
+    // 一律一位小数（formatQuotaPercent）；拿不到数值显示「--」、进度条按 0
+    // 画——不能把「不知道」画成 0%（像已用尽）。
+    final pctLabel = pct == null ? '--' : '${formatQuotaPercent(pct)}%';
+    // 同一排里两格高度不同时（一边的时间折了行）多出的高度摊到各段间距上，
+    // 进度条始终贴着格子底部——两格进度条在同一高度。
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(
           label,
@@ -1647,41 +2075,49 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
           style: TextStyle(fontSize: AppType.uiXs, color: c.foregroundSubtle),
         ),
         const SizedBox(height: 2),
-        Wrap(
-          spacing: 4,
-          runSpacing: 1,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            // 专用模式「剩余 42%」→ EN「42% left」，避开 custom_l10n 中
-            // '剩余'→'free ' 的上下文专用词。
-            Text(
-              '剩余 $pctLabel',
-              style: TextStyle(
-                fontSize: AppType.uiSm,
-                fontWeight: FontWeight.w700,
-                color: pct <= 25 ? barColor : c.foreground,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-            if (compactReset.isNotEmpty)
+        // 重置时间到几点几分：非当日是「MM-dd HH:mm」，
+        // 接在百分比后面放不进半宽格（会被省略号截断）；单独占一行又让每排
+        // 高出约 16dp，内容多的速览最底下一格会被挤到折叠线以下。所以放在
+        // 百分比这一行的右端：同行放不下就折到下一行，时间始终完整。
+        // 百分比文案走专用模式「剩余 42%」→ EN「42% left」，避开 custom_l10n
+        // 中 '剩余'→'free ' 的上下文专用词。外层占满格宽：Wrap 默认只占内容
+        // 宽度，不占满的话时间贴不到右端。
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            runSpacing: 1,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
               Text(
-                '· $compactReset',
-                translate: false,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                '剩余 $pctLabel',
                 style: TextStyle(
-                  fontSize: AppType.uiXs,
-                  color: c.foregroundSubtlest,
+                  fontSize: AppType.uiSm,
+                  fontWeight: FontWeight.w700,
+                  color: pct != null && pct <= 25 ? barColor : c.foreground,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
-          ],
+              if (resetText.isNotEmpty)
+                Text(
+                  resetText,
+                  translate: false,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: AppType.uiXs,
+                    color: c.foregroundSubtlest,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+            ],
+          ),
         ),
         const SizedBox(height: 4),
         ClipRRect(
           borderRadius: BorderRadius.circular(AppRadius.pill),
           child: LinearProgressIndicator(
-            value: pct / 100.0,
+            value: (pct ?? 0) / 100.0,
             minHeight: 4,
             backgroundColor: c.surfaceHover,
             valueColor: AlwaysStoppedAnimation<Color>(barColor),
@@ -1713,7 +2149,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     List<
       ({
         String label,
-        double remainingPercent,
+        double? remainingPercent,
         Color accentColor,
         String resetText,
       })
@@ -1728,8 +2164,9 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
       rows.add(
         Padding(
           padding: EdgeInsets.only(top: i == 0 ? 6 : 8),
+          child: IntrinsicHeight(
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(
                 child: _quotaCell(
@@ -1754,6 +2191,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
               ),
             ],
           ),
+        ),
         ),
       );
     }
@@ -1847,6 +2285,9 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     BuildContext context,
     String text, {
     bool translate = true,
+    // strongText：字用前景档——给「这是唯一语义锚点」的徽标用（团队卡）；
+    // 其余灰色小徽标（直连、缓存时长）保持次级字色。
+    bool strongText = false,
   }) {
     final c = context.colors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1864,7 +2305,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
           fontSize: AppType.uiXs,
-          color: isDark ? c.foreground : c.foregroundSubtle,
+          color: strongText || isDark ? c.foreground : c.foregroundSubtle,
         ),
       ),
     );
@@ -1876,12 +2317,15 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     required ValueKey<String> scopeKey,
     required String scopePrefix,
     required String defaultTitle,
+    String? badge,
     required bool loading,
     required String? error,
     required Map<String, dynamic>? ent,
     required Map<String, dynamic>? todayCp,
     required String family,
-    required ValueChanged<String> onSelectFamily,
+    Map<String, dynamic>? credits,
+    // null=来源家族自动探测、不给手动切换（团队卡）。
+    ValueChanged<String>? onSelectFamily,
     String? accountSuffix,
     CachedOfficialQuota? cached,
     bool isDirect = false,
@@ -1889,6 +2333,9 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     CodingPlanResetStatus? resetStatus,
     VoidCallback? onUseReset,
     Key? resetKey,
+    // 团队卡刷新失败留住旧数据时传这份数据的取到时刻：状态点降灰、
+    // 标题右侧挂「缓存于…」，复用个人卡缓存态那套文案与徽标。
+    int? staleAtMs,
   }) {
     final c = context.colors;
     final series = context.charts.series;
@@ -1920,7 +2367,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
 
     final fiveH = findQuotaLimit(limits, tokenKind: true, unit: 3, number: 5);
     final weekly = findQuotaLimit(limits, tokenKind: true, unit: 6);
-    final toolLimit = findQuotaLimit(limits, tokenKind: false);
+    final toolLimit = monthlyToolQuotaLimit(limits);
     final hasAnyLimit =
         fiveH != null ||
         weekly != null ||
@@ -1937,10 +2384,15 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         unavailableReason.isEmpty &&
         (hasAnyLimit || startWindows.isNotEmpty);
     final usingCache = !loading && !liveOk && cached != null;
+    final stale = !loading && staleAtMs != null;
 
     // 5 小时重置入口（官方 quota-reset 徽标语义）：仅在线实时态且确有
     // 未过期机会时展示；离线缓存回放、Start Plan、外部订阅一律无此入口。
-    final resetCount = resetStatus?.fiveHourCount ?? 0;
+    // 上游 CodingPlanResetStatus.parse 不做过期过滤（usage_page 同口径），
+    // 过期机会在此现算剔除——卡片没有周期刷新，机会到期后不得再显示。
+    final resetCount = resetStatus == null
+        ? 0
+        : usableResetCount(resetStatus.fiveHourExpireAts, DateTime.now());
     final onReset = onUseReset;
     final showResetEntry =
         liveOk && !usingCache && onReset != null && resetCount > 0;
@@ -1963,7 +2415,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     final isUnavailableError =
         unavailableReason == 'not_authenticated' ||
         unavailableReason == 'unavailable';
-    final dotColor = loading || usingCache || quietOffline
+    final dotColor = loading || usingCache || quietOffline || stale
         ? c.foregroundSubtlest
         : liveOk
         ? c.success
@@ -1975,7 +2427,7 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         ? <
             ({
               String label,
-              double remainingPercent,
+              double? remainingPercent,
               Color accentColor,
               String resetText,
             })
@@ -1993,37 +2445,37 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         : <
             ({
               String label,
-              double remainingPercent,
+              double? remainingPercent,
               Color accentColor,
               String resetText,
             })
           >[
             if (fiveH != null)
               (
-                label: '5 小时窗口',
-                remainingPercent: quotaRemainingPercent(fiveH),
+                label: '5 小时',
+                remainingPercent: quotaRemainingOrNull(fiveH),
                 accentColor: series[0],
                 resetText: formatResetTime(fiveH['nextResetTime']),
               ),
             if (weekly != null)
               (
-                label: '每周配额',
-                remainingPercent: quotaRemainingPercent(weekly),
+                label: '每周',
+                remainingPercent: quotaRemainingOrNull(weekly),
                 accentColor: series[1],
                 resetText: formatResetTime(weekly['nextResetTime']),
               ),
             if (toolLimit != null)
               (
-                label: '每月工具调用',
-                remainingPercent: quotaRemainingPercent(toolLimit),
+                label: '工具调用',
+                remainingPercent: quotaRemainingOrNull(toolLimit),
                 accentColor: series[2],
                 resetText: formatResetTime(toolLimit['nextResetTime']),
               ),
             if (mcpAggregate != null)
               (
-                label: 'MCP 额度',
-                remainingPercent: quotaRemainingPercent(mcpAggregate),
-                accentColor: series[5],
+                label: 'ZCode MCP',
+                remainingPercent: quotaRemainingOrNull(mcpAggregate),
+                accentColor: series[4],
                 resetText: formatResetTime(mcpAggregate['nextResetTime']),
               ),
             for (var i = 0; i < startWindows.length; i++)
@@ -2033,7 +2485,32 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
                 accentColor: series[i % series.length],
                 resetText: startWindows[i].resetText,
               ),
+            if (codingPlanCreditsBalance(credits) case final balance?
+                when balance.packageCount > 0)
+              (
+                label: '加油包',
+                remainingPercent: balance.remainingPercent,
+                accentColor: series[2],
+                resetText: codingPlanCreditsExpiryText(
+                      balance.nearestExpireTime,
+                    ) !=
+                    null
+                ? tr('到期 ${codingPlanCreditsExpiryText(balance.nearestExpireTime)}')
+                : '',
+              ),
           ];
+
+    final planNameText = Text(
+      planName,
+      translate: false,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: AppType.uiBase,
+        fontWeight: FontWeight.w600,
+        color: c.foreground,
+      ),
+    );
 
     return Container(
       key: cardKey,
@@ -2041,45 +2518,69 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              _statusDot(dotColor),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  planName,
-                  translate: false,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AppType.uiBase,
-                    fontWeight: FontWeight.w600,
-                    color: c.foreground,
+          if (stale)
+            // 缓存标记比其它徽标长（「团队 · 缓存于 …」）。标题优先占宽：
+            // 同一行放得下就靠右（与其余徽标同位），放不下就整枚折到标题
+            // 下一行，不截标题（320 宽＋大字下曾被挤成「GLM Codin…」）。
+            Row(
+              children: [
+                _statusDot(dotColor),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: OverflowBar(
+                    alignment: MainAxisAlignment.spaceBetween,
+                    overflowAlignment: OverflowBarAlignment.start,
+                    overflowSpacing: 4,
+                    spacing: 8,
+                    children: [
+                      planNameText,
+                      _buildMutedBadge(
+                        context,
+                        [
+                          // 团队卡降级成缓存态时「团队」二字不丢——它是这张
+                          // 卡唯一的语义锚点。
+                          if (badge != null) tr(badge),
+                          formatOfficialQuotaCacheAge(
+                            DateTime.fromMillisecondsSinceEpoch(staleAtMs),
+                          ),
+                        ].join(' · '),
+                        translate: false,
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              if (usingCache)
-                Flexible(
-                  flex: 0,
-                  child: _buildMutedBadge(
+              ],
+            )
+          else
+            Row(
+              children: [
+                _statusDot(dotColor),
+                const SizedBox(width: 7),
+                Expanded(child: planNameText),
+                const SizedBox(width: 8),
+                if (usingCache)
+                  Flexible(
+                    flex: 0,
+                    child: _buildMutedBadge(
+                      context,
+                      formatOfficialQuotaCacheAge(cached.cachedAt),
+                      translate: false,
+                    ),
+                  )
+                else if (isDirect)
+                  _buildMutedBadge(context, '直连')
+                else if (badge != null)
+                  _buildMutedBadge(context, badge, strongText: true)
+                else if (!quietOffline && onSelectFamily != null)
+                  _buildFamilyPill(
                     context,
-                    formatOfficialQuotaCacheAge(cached.cachedAt),
-                    translate: false,
+                    buttonKey: scopeKey,
+                    prefixKey: scopePrefix,
+                    currentFamily: family,
+                    onSelected: onSelectFamily,
                   ),
-                )
-              else if (isDirect)
-                _buildMutedBadge(context, '直连')
-              else if (!quietOffline)
-                _buildFamilyPill(
-                  context,
-                  buttonKey: scopeKey,
-                  prefixKey: scopePrefix,
-                  currentFamily: family,
-                  onSelected: onSelectFamily,
-                ),
-            ],
-          ),
+              ],
+            ),
           if (loading)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
@@ -2194,12 +2695,29 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              '${tr('🎁 可重置额度')} ×$count',
-              translate: false,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: AppType.uiSm, color: c.foregroundSubtle),
+            child: Row(
+              children: [
+                // 与用量页徽标、会话页用量卡同一个图标（上游 v1.1.1：
+                // 礼物 emoji 在部分机型缺字形显示成方块，词条已随之更名）。
+                Icon(
+                  Icons.redeem_outlined,
+                  size: 14,
+                  color: c.foregroundSubtle,
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    '${tr('可重置额度')} ×$count',
+                    translate: false,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.uiSm,
+                      color: c.foregroundSubtle,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(width: 8),
@@ -2222,6 +2740,37 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
           ),
         ],
       ),
+    );
+  }
+
+  /// 团队版额度卡。只在有团队套餐数据时返回卡片（没有就返回 null、不占位）；
+  /// 来源家族自动探测，所以不带手动切换胶囊。标题右侧的「团队」小徽标是
+  /// 它与上面个人卡的区分锚点（两张卡套餐名相同，不靠徽标就得逐字读标题）。
+  Widget? _buildTeamCard(
+    BuildContext context, {
+    required _AccountTeamSlot slot,
+    String? accountId,
+    String? accountSuffix,
+  }) {
+    if (!_hasOfficialQuotaData(slot.ent)) return null;
+    final multi = accountId != null;
+    return _buildOfficialQuotaSection(
+      context,
+      cardKey: ValueKey(
+        multi ? 'usage-quick-official-team-$accountId' : 'usage-quick-team-card',
+      ),
+      scopeKey: ValueKey('usage-quick-team-scope${multi ? '-$accountId' : ''}'),
+      scopePrefix: 'usage-scope-team${multi ? '-$accountId' : ''}',
+      defaultTitle: 'GLM Coding Plan',
+      badge: '团队',
+      loading: slot.loading,
+      error: null,
+      ent: slot.ent,
+      todayCp: null,
+      family: slot.family,
+      onSelectFamily: null,
+      accountSuffix: accountSuffix,
+      staleAtMs: slot.refreshFailed && !slot.loading ? slot.fetchedAtMs : null,
     );
   }
 
@@ -2395,34 +2944,59 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
     for (final cardId in order) {
       if (!isCardVisible(cardId)) continue;
       if (!_isMultiAccount && cardId == kUsageCardOfficialCoding) {
-        cards.add(
-          _buildOfficialQuotaSection(
-            context,
-            cardKey: const ValueKey('usage-quick-official-card'),
-            scopeKey: const ValueKey('usage-quick-coding-scope'),
-            scopePrefix: 'usage-scope-coding',
-            defaultTitle: 'GLM Coding Plan',
-            loading: _codingLoading,
-            error: _codingError,
-            ent: _codingEnt,
-            todayCp: _codingToday,
-            cached: _codingCached,
-            family: _codingFamily,
-            onSelectFamily: _selectCodingFamily,
-            // 单账号重置状态绑代际：新一轮加载期间旧状态不可见（切账号/
-            // 切来源绝不串台）；核销桥与加载路径同源解析。
-            resetStatus:
-                _codingResetGen == _codingGen ? _codingResetStatus : null,
-            onUseReset: () => _confirmCodingPlanReset(
-              bridge: app.bridge ??
-                  (singleAccountId != null
-                      ? app.onlineBridgeForAccount(singleAccountId)
-                      : null),
+        // 团队账号的真实形态是「个人档 not_configured + 团队档有数据」：
+        // 那张恒空的个人卡会和下面的团队卡自相矛盾，团队卡有数据时由它
+        // 顶替个人卡的位置（两张卡仍共用同一个开关）。
+        // 家族是用户手动选定的就不让位：那张卡上的家族切换是唯一入口，
+        // 让位之后用户就切不回另一家了。
+        final pinned =
+            _manualCodingFamily ??
+            (layout.codingScope == 'auto' ? null : layout.codingScope);
+        final personalUnavailable =
+            pinned == null &&
+            _personalSlotLooksUnavailable(
+              loading: _codingLoading,
+              error: _codingError,
+              ent: _codingEnt,
+              cached: _codingCached,
+            );
+        final teamHasData = _hasOfficialQuotaData(_team.ent);
+        if (!(personalUnavailable && teamHasData)) {
+          cards.add(
+            _buildOfficialQuotaSection(
+              context,
+              cardKey: const ValueKey('usage-quick-official-card'),
+              scopeKey: const ValueKey('usage-quick-coding-scope'),
+              scopePrefix: 'usage-scope-coding',
+              defaultTitle: 'GLM Coding Plan',
+              // 团队探测还没回来时先按加载态画，别先闪一句「暂无套餐额度」。
+              loading: _codingLoading || (personalUnavailable && _team.loading),
+              error: _codingError,
+              ent: _codingEnt,
+              todayCp: _codingToday,
+              cached: _codingCached,
               family: _codingFamily,
+              credits: _credits,
+              onSelectFamily: _selectCodingFamily,
+              // 单账号重置状态绑代际：新一轮加载期间旧状态不可见（切账号/
+              // 切来源绝不串台）；核销桥与加载路径同源解析。
+              resetStatus:
+                  _codingResetGen == _codingGen ? _codingResetStatus : null,
+              onUseReset: () => _confirmCodingPlanReset(
+                bridge: app.bridge ??
+                    (singleAccountId != null
+                        ? app.onlineBridgeForAccount(singleAccountId)
+                        : null),
+                family: _codingFamily,
+              ),
+              resetKey: const ValueKey('usage-quick-reset-entry'),
             ),
-            resetKey: const ValueKey('usage-quick-reset-entry'),
-          ),
-        );
+          );
+        }
+        // 团队版：有团队套餐才出卡，紧跟在个人卡下面（个人卡让位时就是
+        // 它原来的位置）；没有就不占位。
+        final team = _buildTeamCard(context, slot: _team);
+        if (team != null) cards.add(team);
       } else if (!_isMultiAccount && cardId == kUsageCardOfficialStart) {
         final shouldShowStart =
             startHasActive ||
@@ -2451,33 +3025,58 @@ class _UsageQuickSheetState extends State<_UsageQuickSheet> {
         final acc = accountById[accId];
         if (acc == null) continue;
         final slot = _multiCoding[accId] ?? const _AccountCodingSlot();
-        cards.add(
-          _buildOfficialQuotaSection(
-            context,
-            cardKey: ValueKey('usage-quick-official-coding-$accId'),
-            scopeKey: ValueKey('usage-quick-coding-scope-$accId'),
-            scopePrefix: 'usage-scope-coding-$accId',
-            defaultTitle: 'GLM Coding Plan',
-            accountSuffix: acc.displayName,
-            loading: slot.loading,
-            error: slot.error,
-            ent: slot.ent,
-            todayCp: slot.todayCp,
-            cached: slot.cached,
-            family: slot.family,
-            quietOffline: slot.quietOffline,
-            onSelectFamily: (f) => _selectMultiCodingFamily(acc, f),
-            // 重置状态归属账号 slot：核销/刷新都落在同一账号的 bridge 与
-            // family 上，另一个账号的卡片不受影响。
-            resetStatus: slot.resetStatus,
-            onUseReset: () => _confirmCodingPlanReset(
-              bridge: app.onlineBridgeForAccount(accId),
+        final teamSlot = _multiTeam[accId] ?? const _AccountTeamSlot();
+        // 纯团队账号：个人档恒空时让团队卡顶替（逐账号各自判断）；家族是
+        // 用户手动选定的不让位，理由同单账号。
+        final pinned =
+            _manualMultiCodingFamily[accId] ??
+            (layout.codingScope == 'auto' ? null : layout.codingScope);
+        final personalUnavailable =
+            pinned == null &&
+            _personalSlotLooksUnavailable(
+              loading: slot.loading,
+              error: slot.error,
+              ent: slot.ent,
+              cached: slot.cached,
+            );
+        if (!(personalUnavailable && _hasOfficialQuotaData(teamSlot.ent))) {
+          cards.add(
+            _buildOfficialQuotaSection(
+              context,
+              cardKey: ValueKey('usage-quick-official-coding-$accId'),
+              scopeKey: ValueKey('usage-quick-coding-scope-$accId'),
+              scopePrefix: 'usage-scope-coding-$accId',
+              defaultTitle: 'GLM Coding Plan',
+              accountSuffix: acc.displayName,
+              loading: slot.loading || (personalUnavailable && teamSlot.loading),
+              error: slot.error,
+              ent: slot.ent,
+              todayCp: slot.todayCp,
+              cached: slot.cached,
               family: slot.family,
-              accountId: accId,
+              credits: _multiCredits[accId],
+              quietOffline: slot.quietOffline,
+              onSelectFamily: (f) => _selectMultiCodingFamily(acc, f),
+              // 重置状态归属账号 slot：核销/刷新都落在同一账号的 bridge 与
+              // family 上，另一个账号的卡片不受影响。
+              resetStatus: slot.resetStatus,
+              onUseReset: () => _confirmCodingPlanReset(
+                bridge: app.onlineBridgeForAccount(accId),
+                family: slot.family,
+                accountId: accId,
+              ),
+              resetKey: ValueKey('usage-quick-reset-entry-$accId'),
             ),
-            resetKey: ValueKey('usage-quick-reset-entry-$accId'),
-          ),
+          );
+        }
+        // 团队版：有团队套餐才出卡，紧跟在该账号的个人卡下面；没有就不占位。
+        final team = _buildTeamCard(
+          context,
+          slot: teamSlot,
+          accountId: accId,
+          accountSuffix: acc.displayName,
         );
+        if (team != null) cards.add(team);
       } else if (_isMultiAccount &&
           cardId.startsWith(kUsageCardOfficialStartPrefix)) {
         final accId = cardId.substring(kUsageCardOfficialStartPrefix.length);

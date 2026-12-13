@@ -150,12 +150,26 @@ void main() {
     expect(app.sentTexts, ['/compact 全部'], reason: '带参形态维持文本由 CLI 解释');
     expect(app.compactCalls, isEmpty);
 
-    // 状态环点开用量详情卡 → 「压缩上下文」动作行 → compact 命令。
-    await tester.tap(find.byKey(const ValueKey('status-dot')));
+    // 新输入侧上下文胶囊点开同一用量详情卡 → 压缩动作 → compact 命令。
+    await tester.tap(find.byKey(const ValueKey('context-usage-entry')));
     for (var i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
     await tester.tap(find.byKey(const ValueKey('compact-context')));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(app.compactCalls, isEmpty, reason: '破坏性压缩必须先经确认');
+    expect(find.text('压缩上下文？'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(app.compactCalls, isEmpty, reason: '取消不得下发 compact');
+
+    await tester.tap(find.byKey(const ValueKey('compact-context')));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.tap(find.text('压缩'));
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }

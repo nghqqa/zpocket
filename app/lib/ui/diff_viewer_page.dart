@@ -23,11 +23,16 @@ class DiffViewerPage extends StatefulWidget {
   /// 进入时预展开的文件（对抗审查 3a-6：点文件行应落在该文件而非整轮列表）。
   final String? initialPath;
 
+  /// （4.1.2 `fileChanges.discontinuous`）：本轮包含不连续修改片段时
+  /// 明示仅反映本轮变动，不能当作完整工作区状态。
+  final bool discontinuous;
+
   const DiffViewerPage({
     super.key,
     required this.sessionId,
     this.rowTarget,
     this.initialPath,
+    this.discontinuous = false,
   });
 
   @override
@@ -252,6 +257,12 @@ class _DiffViewerPageState extends State<DiffViewerPage> {
     final add = intOrZero(_data?['additions']);
     final del = intOrZero(_data?['deletions']);
     final state = '${_data?['state'] ?? 'active'}';
+    // 官方 4.1.2 fileChanges 响应的 discontinuous 在 items[i] 上，同时兼容
+    // 外层透传与顶层标记，避免单文件不连续片段在直达 Diff 页时丢失提示。
+    final isDiscontinuous =
+        widget.discontinuous ||
+        _data?['discontinuous'] == true ||
+        _items.any((it) => it['discontinuous'] == true);
     if (files == 0) {
       return Center(
         child: Text(
@@ -275,54 +286,86 @@ class _DiffViewerPageState extends State<DiffViewerPage> {
             borderRadius: BorderRadius.circular(AppRadius.card),
             border: Border.all(color: context.colors.border),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                Icons.difference_outlined,
-                size: 18,
-                color: context.colors.foregroundSubtle,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '$files 个文件  ',
-                  style: const TextStyle(fontSize: AppType.uiBase),
-                ),
-              ),
-              Text(
-                '+$add ',
-                style: TextStyle(
-                  fontSize: AppType.uiBase,
-                  color: context.colors.diffAdded,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              Text(
-                '-$del',
-                style: TextStyle(
-                  fontSize: AppType.uiBase,
-                  color: context.colors.diffRemoved,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              if (state == 'reverted') ...[
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 1,
+              Row(
+                children: [
+                  Icon(
+                    Icons.difference_outlined,
+                    size: 18,
+                    color: context.colors.foregroundSubtle,
                   ),
-                  decoration: BoxDecoration(
-                    color: context.colors.warning.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                  ),
-                  child: Text(
-                    '已回滚',
-                    style: TextStyle(
-                      fontSize: AppType.uiXs,
-                      color: context.colors.warning,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '$files 个文件  ',
+                      style: const TextStyle(fontSize: AppType.uiBase),
                     ),
                   ),
+                  Text(
+                    '+$add ',
+                    style: TextStyle(
+                      fontSize: AppType.uiBase,
+                      color: context.colors.diffAdded,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(
+                    '-$del',
+                    style: TextStyle(
+                      fontSize: AppType.uiBase,
+                      color: context.colors.diffRemoved,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (state == 'reverted') ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: context.colors.warning.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                      ),
+                      child: Text(
+                        '已回滚',
+                        style: TextStyle(
+                          fontSize: AppType.uiXs,
+                          color: context.colors.warning,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (isDiscontinuous) ...[
+                const SizedBox(height: 8),
+                Row(
+                  key: const ValueKey('diff-discontinuous-notice'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.info_outline,
+                        size: 14,
+                        color: context.colors.warning,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '包含独立修改片段，此处仅反映本轮变动而非完整工作区状态',
+                        style: TextStyle(
+                          fontSize: AppType.uiXs,
+                          color: context.colors.foregroundSubtle,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ],
@@ -366,6 +409,7 @@ class _FileCard extends StatelessWidget {
     final name = path.split('/').last;
     final add = intOrZero(item['additions']);
     final del = intOrZero(item['deletions']);
+    final itemDiscontinuous = item['discontinuous'] == true;
     final patches =
         listOf(item['patches'])
             ?.whereType<Map>()
@@ -408,11 +452,33 @@ class _FileCard extends StatelessWidget {
                   ),
                   Text(
                     '+$add/-$del',
+                    translate: false,
                     style: TextStyle(
                       fontSize: AppType.uiXs,
                       color: context.colors.foregroundSubtlest,
                     ),
                   ),
+                  if (itemDiscontinuous) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      key: ValueKey('diff-file-discontinuous-$path'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: context.colors.warning.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                      ),
+                      child: Text(
+                        '独立修改片段',
+                        style: TextStyle(
+                          fontSize: AppType.uiXs,
+                          color: context.colors.warning,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(width: 6),
                   InkWell(
                     onTap: onRewind,
@@ -502,6 +568,7 @@ class _DiffLine extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: Text(
           view.text,
+          translate: false,
           style: TextStyle(
             fontSize: AppType.uiXs,
             fontFamily: 'monospace',
@@ -535,10 +602,14 @@ class _DiffLine extends StatelessWidget {
       // 长行软换行（对抗审查 ：此前 maxLines:1 截断使长代码行尾部
       // 永久不可见；与内联 diff 同步改软换行）。
       child: view.spans != null
-          ? Text.rich(TextSpan(children: view.spans, style: base))
+          ? Text.rich(
+              TextSpan(children: view.spans, style: base),
+              translate: false,
+            )
           : Text(
               // 语言未知/解析失败回落：纯色文字（旧呈现，marker 已剥）。
               view.text,
+              translate: false,
               style: base.copyWith(
                 color: diffColor ?? context.colors.foregroundSubtle,
               ),

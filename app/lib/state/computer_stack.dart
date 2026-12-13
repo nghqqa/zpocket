@@ -479,6 +479,17 @@ class ComputerStack extends ChangeNotifier {
       _ => throw StateError('未知档案类型：${profile.runtimeType}'),
     };
     _client = client;
+    // 桥恢复期按路径重开被桌面以「目标工作区不在当前桌面窗口中」拒绝时
+    // （桌面重启/标签页未激活后 relay 重连），解析出 project intent 让重开
+    // 走意图分支。项目全集取任务目录的内存/设备缓存快照——此时没有健康
+    // 桥可拉 readTree；任务桥自带 task intent，不经此路。
+    client.workspaceIntentResolver = (workspaceKey) async {
+      final project = projectOwningWorkspaceKey(
+        _taskCatalog.projects,
+        workspaceKey,
+      );
+      return project == null ? null : {'project': projectIntentOf(project)};
+    };
     _failureSub = client.relay.failures.listen((f) {
       // error 档人话（此前 computeStatusDetail 对 error 返回空串，
       // 横幅渲染成"连接恢复中…（）"）。
@@ -763,7 +774,7 @@ class ComputerStack extends ChangeNotifier {
     _conv = value;
   }
 
-  /// 包装层（三轮审查 /）：demote/close 的清场竞态让在飞
+  /// 包装层（三轮审查）：demote/close 的清场竞态让在飞
   /// 注册以「会话订阅已重置」收场——这里等清场完成后**重试一次**：
   /// 切电脑场景桥仍活，重试即恢复（比 HEAD 的静默泄漏订阅更自愈）；
   /// 关栈场景 transport 已空，重试抛「no active workspace」给页面

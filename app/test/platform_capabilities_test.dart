@@ -107,7 +107,7 @@ void main() {
       expect(ZpCapabilities.supportsSelfUpdate, isFalse);
       expect(ZpCapabilities.supportsOemPowerGuide, isFalse);
       expect(ZpCapabilities.supportsSecureFlag, isFalse);
-      // Activity.recreate 无 iOS 对位（结构性，早前批次 高2）。
+      // Activity.recreate 无 iOS 对位（结构性，iOS 无 Activity 概念）。
       expect(ZpCapabilities.supportsSurfaceRecreate, isFalse);
       // 待实现（批次落地时翻 true，届时本断言同步改并留批次注记）。
       expect(ZpCapabilities.supportsBackgroundKeepAlive, isFalse);
@@ -115,8 +115,9 @@ void main() {
       // 对位——系统锁凭证（含 Face ID/触控 ID，不可用时由系统回落设备
       // 密码）可用，本批起由 false 翻 true。
       expect(ZpCapabilities.supportsSystemCredentialUnlock, isTrue);
-      // PDF 应用内预览 iOS 待 PDFKit 对位，当前门控为 false 回落分享页。
-      expect(ZpCapabilities.supportsInAppPdfPreview, isFalse);
+      // 2026-12-08 桌面 4.2.0 适配：iOS PDFKit 通道已交付（PdfChannel.swift），
+      // 与 Android 一样进入应用内逐页预览，不再回落分享页。
+      expect(ZpCapabilities.supportsInAppPdfPreview, isTrue);
     });
   });
 

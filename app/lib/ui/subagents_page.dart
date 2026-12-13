@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart' hide Text;
 
+import '../core/l10n.dart' show L10n;
 import '../core/localized_text.dart';
+import '../core/subagent_name_rules.dart';
 
 import '../core/theme.dart';
 import '../state/app_state_scope.dart';
@@ -19,6 +21,7 @@ import 'composer_panels.dart'
         providerGroupKey,
         providerShortLabel;
 import 'model_vision_badge.dart' show ModelVisionBadge;
+import 'turn_model.dart' show submitConfigValueEn, submitConfigValueZh;
 
 // 优化批 #3：异常→人话映射（原始异常仍在调用方 debugPrint 留痕）。
 String friendlyError(Object e) {
@@ -30,6 +33,15 @@ String friendlyError(Object e) {
     return '账号凭据失效，请重新登录';
   }
   return '加载失败，请重试';
+}
+
+/// 思考档枚举值的展示词：按界面语言查与输入面板同源的映射表（composer
+/// _ModelSheetState._valueZh 展开的 turn_model 单源表），未知档保留原值。
+String _thoughtLevelLabel(String raw) {
+  final table = L10n.resolvedLocale == 'en-US'
+      ? submitConfigValueEn
+      : submitConfigValueZh;
+  return table[raw] ?? raw;
 }
 
 /// 子智能体管理（2.5 / 裁决：含定义 CRUD 编辑，复刻桌面设置-子智能体）。
@@ -49,6 +61,11 @@ class _SubagentsPageState extends State<SubagentsPage> {
   Map<String, dynamic>? _data;
   bool _loading = true;
   String? _error;
+  final Set<String> _savingOverrideIds = <String>{};
+
+  // 列表代际号：并发保存允许对不同代理重叠发起 _load，只有最新一次发起
+  // 的回包允许写回状态，慢的旧回包不得覆写新状态。
+  int _loadGen = 0;
 
   @override
   void initState() {
@@ -75,16 +92,19 @@ class _SubagentsPageState extends State<SubagentsPage> {
     return res is Map ? res.cast<String, dynamic>() : null;
   }
 
-  Future<void> _load() async {
+  /// 拉取列表；返回本次回包（被更新的拉取取代、失败或页面已卸载时为
+  /// null）——调用方据此做保存后的回读，不受搜索过滤与并发拉取影响。
+  Future<Map<String, dynamic>?> _load() async {
+    final gen = ++_loadGen;
     final app = AppStateScope.of(context);
     final ws = app.activeWorkspace;
     if (ws == null) {
-      if (!mounted) return;
+      if (!mounted) return null;
       setState(() {
         _error = '未打开工作区';
         _loading = false;
       });
-      return;
+      return null;
     }
     setState(() {
       _loading = true;
@@ -96,22 +116,24 @@ class _SubagentsPageState extends State<SubagentsPage> {
         if (ws['workspaceIdentity'] != null)
           'workspaceIdentity': ws['workspaceIdentity'],
       });
-      if (mounted) {
+      if (mounted && gen == _loadGen) {
         setState(() {
           _data = res;
           _loading = false;
         });
+        return res;
       }
     } catch (e) {
-      // 优化批 #3：原始异常只进日志，用户可见文案走人话映射。
+      // 原始异常只进日志，用户可见文案走人话映射。
       debugPrint('[subagents] 列表加载失败: $e');
-      if (mounted) {
+      if (mounted && gen == _loadGen) {
         setState(() {
           _error = friendlyError(e);
           _loading = false;
         });
       }
     }
+    return null;
   }
 
   List<Map<String, dynamic>> _section(String key) =>
@@ -122,6 +144,18 @@ class _SubagentsPageState extends State<SubagentsPage> {
                 .toList() ??
             const [],
       );
+
+  // 在回包（未经搜索过滤）里按 id 找代理（找不到=null）。
+  Map<String, dynamic>? _agentIn(Map<String, dynamic>? data, String id) {
+    for (final key in const ['agents', 'userAgents', 'pluginAgents']) {
+      for (final a in (data?[key] as List?) ?? const []) {
+        if (a is Map && '${a['id'] ?? a['name'] ?? ''}' == id) {
+          return a.cast<String, dynamic>();
+        }
+      }
+    }
+    return null;
+  }
 
   void _snack(String text) => ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(content: Text(text), duration: const Duration(seconds: 3)),
@@ -250,24 +284,33 @@ class _SubagentsPageState extends State<SubagentsPage> {
   /// 行内覆盖控制器（_AgentTile 消费）：null=非覆盖目标（不显示 chips）。
   _InlineOverride? _inlineOverrideFor(Map<String, dynamic> agent) {
     if (!_isOverrideTarget(agent)) return null;
+    final agentKey = '${agent['id'] ?? agent['name'] ?? ''}';
+    final mode = resolveSubagentModelMode(agent);
+    final supportsFollowMain = isBuiltInModelOverrideTarget(agent);
     final override = agent['modelSelectionOverride'];
-    final effective = agent['modelSelection'];
-    final modelValue = _selectionToValue(
-      override is Map ? override : null,
-    );
-    final baseModel =
-        modelValue ??
-        _selectionToValue(effective is Map ? effective : null);
+    final modelValue = mode == SubagentModelMode.explicit
+        ? _selectionToValue(override is Map ? override : null)
+        : null;
+    // 对齐官方桌面 4.1.2 的思考档开关语义：仅显式覆盖模型态允许调整思考档；
+    // 自动匹配与跟随主模型态（modelSelectionOverride == null）严格禁用思考档，
+    // 防止误触把桌面设定的 inheritParentModel 覆写成 explicit。
+    final baseModel = modelValue;
     final opts = override is Map ? override['options'] : null;
-    final thought = opts is Map && opts['reasoningLevel'] != null
+    final thought =
+        mode == SubagentModelMode.explicit &&
+            opts is Map &&
+            opts['reasoningLevel'] != null
         ? '${opts['reasoningLevel']}'
         : null;
     return _InlineOverride(
+      mode: mode,
+      supportsFollowMain: supportsFollowMain,
+      saving: _savingOverrideIds.contains(agentKey),
       modelValue: modelValue,
       thought: thought,
       baseModelValue: baseModel,
       models: _modelCatalog,
-      thoughtLevels: _thoughtFor(modelValue ?? baseModel),
+      thoughtLevels: _thoughtFor(modelValue),
       onPickModel: (v) => _applyOverride(agent, modelValue: v, pickModel: true),
       onPickThought: (v) =>
           _applyOverride(agent, thought: v, pickThought: true),
@@ -283,8 +326,9 @@ class _SubagentsPageState extends State<SubagentsPage> {
     return [for (final l in entry.first['thoughtLevels'] as List) '$l'];
   }
 
-  /// 即改即存（官方同款）：选模型（null=继承默认=清除全部）；选思考档
-  /// 时模型基=当前覆盖??继承档；换模型重置思考档（与原弹层语义一致）。
+  /// 即改即存（官方同款）：内置项支持「默认（自动匹配）／跟随主模型／指定模型」
+  /// 三态（4.1.2 `inheritParentModel`），插件项维持两态；在途按 agent 加锁防
+  /// 连点乱序互盖，仅显式模型覆盖态允许改思考档，绝不把跟随态隐式升为指定模型。
   Future<void> _applyOverride(
     Map<String, dynamic> agent, {
     String? modelValue,
@@ -292,27 +336,62 @@ class _SubagentsPageState extends State<SubagentsPage> {
     String? thought,
     bool pickThought = false,
   }) async {
+    final agentKey = '${agent['id'] ?? agent['name'] ?? ''}';
+    if (_savingOverrideIds.contains(agentKey)) return;
     final isPlugin = '${agent['source'] ?? ''}' == 'plugin';
+    final curMode = resolveSubagentModelMode(agent);
     final override = agent['modelSelectionOverride'];
-    final curModel = _selectionToValue(override is Map ? override : null);
+    final curModel = curMode == SubagentModelMode.explicit
+        ? _selectionToValue(override is Map ? override : null)
+        : null;
+    final curOpts = override is Map ? override['options'] : null;
+    final curThought =
+        curMode == SubagentModelMode.explicit &&
+            curOpts is Map &&
+            curOpts['reasoningLevel'] != null
+        ? '${curOpts['reasoningLevel']}'
+        : null;
 
-    String? nextModel;
-    String? nextThought;
+    var nextMode = curMode;
+    String? nextModel = curModel;
+    String? nextThought = curThought;
     if (pickModel) {
-      nextModel = modelValue;
-      nextThought = null; // 换模型重置思考档（原弹层同款）
+      if (!isPlugin && modelValue == kSubagentFollowMainValue) {
+        nextMode = SubagentModelMode.followMain;
+        nextModel = null;
+        nextThought = null;
+      } else if (modelValue == null || modelValue.isEmpty) {
+        nextMode = SubagentModelMode.autoDefault;
+        nextModel = null;
+        nextThought = null;
+      } else {
+        nextMode = SubagentModelMode.explicit;
+        nextModel = modelValue;
+        // 换模型重置思考档；重新点选当前同一显式模型保留原思考档，命中下方 no-op 守卫。
+        nextThought =
+            (curMode == SubagentModelMode.explicit && modelValue == curModel)
+            ? curThought
+            : null;
+      }
     } else if (pickThought) {
-      nextModel =
-          curModel ??
-          _selectionToValue(
-            agent['modelSelection'] is Map
-                ? agent['modelSelection'] as Map
-                : null,
-          );
+      if (curMode != SubagentModelMode.explicit ||
+          curModel == null ||
+          curModel.isEmpty) {
+        return;
+      }
+      nextMode = SubagentModelMode.explicit;
+      nextModel = curModel;
       nextThought = thought;
     }
+    if (nextMode == curMode &&
+        nextModel == curModel &&
+        nextThought == curThought) {
+      return;
+    }
     Map<String, dynamic>? selection;
-    if (nextModel != null && nextModel.isNotEmpty) {
+    if (nextMode == SubagentModelMode.explicit &&
+        nextModel != null &&
+        nextModel.isNotEmpty) {
       final slash = nextModel.indexOf('/');
       selection = {
         if (slash > 0) 'providerId': nextModel.substring(0, slash),
@@ -321,19 +400,40 @@ class _SubagentsPageState extends State<SubagentsPage> {
           'options': {'reasoningLevel': nextThought},
       };
     }
+    final payload = buildSubagentModelOverridePayload(
+      agent,
+      mode: nextMode,
+      modelSelection: selection,
+    );
+    setState(() => _savingOverrideIds.add(agentKey));
     try {
       await _channel(
         isPlugin ? 'setPluginAgentModelOverride' : 'setBuiltInModelOverride',
-        isPlugin
-            ? {'agentId': agent['id'], 'modelSelection': selection}
-            : {'agentName': agent['name'], 'modelSelection': selection},
+        payload,
       );
       if (!mounted) return;
-      await _load();
+      final freshList = await _load();
+      // 旧桌面忽略 inheritParentModel 并清掉旧显式覆盖，回读缺该字段时
+      // 三态静默弹回默认——补一条人话提示，不让选择看起来没生效。只在
+      // 回读确实拿到该代理且不是跟随态时提示：回读失败/被并发拉取取代/
+      // 代理已不在列表都属无法核对，不误报成版本不支持。
+      if (nextMode == SubagentModelMode.followMain && mounted) {
+        final fresh = _agentIn(freshList, agentKey);
+        if (fresh != null &&
+            resolveSubagentModelMode(fresh) != SubagentModelMode.followMain) {
+          _snack(tr('当前桌面端版本不支持「跟随主模型」（需 ZCode 4.1.2 及以上）'));
+        }
+      }
     } catch (e) {
       if (!mounted) return;
       _snack('保存失败：$e');
       await _load();
+    } finally {
+      if (mounted) {
+        setState(() => _savingOverrideIds.remove(agentKey));
+      } else {
+        _savingOverrideIds.remove(agentKey);
+      }
     }
   }
 
@@ -413,7 +513,8 @@ class _SubagentsPageState extends State<SubagentsPage> {
       await _load();
     } catch (e) {
       if (!mounted) return;
-      _snack('保存失败：$e');
+      // 服务端的名称校验错误（英文原文）换成人话，见 subagentSaveFailureText。
+      _snack(subagentSaveFailureText(e));
     }
   }
 
@@ -457,7 +558,9 @@ class _SubagentsPageState extends State<SubagentsPage> {
         icon: const Icon(Icons.add),
         label: const Text('新建'),
       ),
-      body: _loading
+      // 已有列表时的后台重拉（保存模型/思考档、拨开关后的回读）不整页
+      // 换转圈：否则一个往返时延内整页闪一下，且行随列表卸载、展开态丢失。
+      body: _loading && _data == null
           // 优化批 #2：裸转圈换带说明的 AppLoading。
           ? const Center(child: AppLoading('正在加载子代理…'))
           : _error != null
@@ -582,6 +685,76 @@ bool _isEditableUserAgent(Map<String, dynamic> agent) {
       agent['readOnly'] != true;
 }
 
+/// 内置子智能体模型选择弹层的「跟随主模型」哨兵返回值（与具体 modelId
+/// 隔离；空串仍代表默认/清除覆盖，null 代表关闭未修改）。
+const kSubagentFollowMainValue = '__follow_main__';
+
+/// 4.1.2 内置子智能体模型三态（单源解析与回写）：
+/// - [autoDefault]：`modelSelectionOverride == null && inheritParentModel != true`
+/// - [followMain]：`modelSelectionOverride == null && inheritParentModel == true`
+/// - [explicit]：`modelSelectionOverride != null`（优先于 inheritParentModel）
+enum SubagentModelMode { autoDefault, followMain, explicit }
+
+/// 是否为支持「跟随主模型」三态的内置覆盖目标（仅 general-purpose / Explore；
+/// 插件子代理维持两态，不开放跟随主模型）。
+bool isBuiltInModelOverrideTarget(Map<String, dynamic> agent) {
+  final source = '${agent['source'] ?? ''}';
+  if (source == 'plugin') return false;
+  final scope = '${agent['scope'] ?? ''}';
+  final name = '${agent['name'] ?? ''}';
+  return (scope == 'built-in' || source == 'built-in') &&
+      (name == 'general-purpose' || name == 'Explore');
+}
+
+/// 单源解析子智能体当前模型策略三态（旧桌面缺 `inheritParentModel` 安全回落默认）。
+SubagentModelMode resolveSubagentModelMode(Map<String, dynamic> agent) {
+  final override = agent['modelSelectionOverride'];
+  if (override is Map && '${override['modelId'] ?? ''}'.trim().isNotEmpty) {
+    return SubagentModelMode.explicit;
+  }
+  if (isBuiltInModelOverrideTarget(agent) &&
+      agent['inheritParentModel'] == true) {
+    return SubagentModelMode.followMain;
+  }
+  return SubagentModelMode.autoDefault;
+}
+
+/// 单源构造 `setBuiltInModelOverride` / `setPluginAgentModelOverride` RPC 载荷：
+/// - 跟随主模型：`{agentName, modelSelection: null, inheritParentModel: true}`
+/// - 默认（自动匹配）：`{agentName, modelSelection: null}`（4.1.2 清除跟随，旧桌面零新键）
+/// - 指定模型：`{agentName, modelSelection: {...}}`（4.1.2 自动清跟随）
+/// - 插件代理：`{agentId, modelSelection: ...}`（不发 `inheritParentModel`）
+Map<String, dynamic> buildSubagentModelOverridePayload(
+  Map<String, dynamic> agent, {
+  required SubagentModelMode mode,
+  Map<String, dynamic>? modelSelection,
+}) {
+  final isPlugin = '${agent['source'] ?? ''}' == 'plugin';
+  if (isPlugin) {
+    return {
+      'agentId': agent['id'],
+      'modelSelection': mode == SubagentModelMode.explicit
+          ? modelSelection
+          : null,
+    };
+  }
+  return switch (mode) {
+    SubagentModelMode.explicit => {
+      'agentName': agent['name'],
+      'modelSelection': modelSelection,
+    },
+    SubagentModelMode.followMain => {
+      'agentName': agent['name'],
+      'modelSelection': null,
+      'inheritParentModel': true,
+    },
+    SubagentModelMode.autoDefault => {
+      'agentName': agent['name'],
+      'modelSelection': null,
+    },
+  };
+}
+
 /// 官方 supportsModelOverride（SubagentsSection.ts:159）对位：内置仅
 /// general-purpose / Explore、插件全量开放行内「模型/思考档覆盖」——
 /// 它们是只读档案（插件 md 升级会被覆写），官方不开放全字段编辑，
@@ -589,17 +762,17 @@ bool _isEditableUserAgent(Map<String, dynamic> agent) {
 bool _isOverrideTarget(Map<String, dynamic> agent) {
   final source = '${agent['source'] ?? ''}';
   if (source == 'plugin') return true;
-  final scope = '${agent['scope'] ?? ''}';
-  final name = '${agent['name'] ?? ''}';
-  return (scope == 'built-in' || source == 'built-in') &&
-      (name == 'general-purpose' || name == 'Explore');
+  return isBuiltInModelOverrideTarget(agent);
 }
 
 /// 行内覆盖控制器（验收④重排）：官方桌面 SubagentModelOverrideControl
-/// 对位——两只 32dp 行内下拉即改即存，按钮文字即覆盖状态（「继承默认」/
-/// 模型名），无额外角标。
+/// 对位——两只 32dp 行内下拉即改即存，按钮文字即覆盖状态（「默认（自动匹配）」/
+/// 「跟随主模型」/「继承默认」/模型名），无额外角标。
 class _InlineOverride {
   const _InlineOverride({
+    required this.mode,
+    required this.supportsFollowMain,
+    required this.saving,
     required this.modelValue,
     required this.thought,
     required this.baseModelValue,
@@ -609,7 +782,11 @@ class _InlineOverride {
     required this.onPickThought,
   });
 
-  /// 当前覆盖模型值（'provider/model'；null=继承默认）。
+  final SubagentModelMode mode;
+  final bool supportsFollowMain;
+  final bool saving;
+
+  /// 当前覆盖模型值（'provider/model'；null=默认或跟随主模型）。
   final String? modelValue;
   final String? thought;
 
@@ -825,39 +1002,25 @@ class _AgentTileState extends State<_AgentTile> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    // 官方 supportsEnabledToggle：仅 user scope 可切换——
-                    // 内置/插件行恒启用（验收④：官方 Switch 32×18，
-                    // FittedBox scaleDown 收到同档）；不可切行为展开箭头。
-                    // （2026-11-07 用户批）：行尾三元素（开关/展开箭头/
-                    // ⋮ 菜单）统一 32dp 宽槽右对齐——复核实测同列右缘
-                    // 687 vs 694 差 3.5dp、图标规格三套并存。
-                    if ('${agent['scope'] ?? 'user'}' == 'user')
-                      SizedBox(
-                        width: 32,
-                        height: 22,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Switch(
-                            value: enabled,
-                            onChanged: widget.onToggle,
+                    // 行尾启停开关只给用户作用域的可编辑档案（官方
+                    // supportsEnabledToggle 同口径：disabledAgentIds 只作用
+                    // 于用户作用域的自定义档案，内置/插件照常生效）——user
+                    // 作用域安装的插件行不落本分支，与其它不可切行一样出
+                    // 展开箭头。⋮ 菜单给全部可编辑行（工作区作用域的自定义
+                    // 档案同样可编辑/删除）。开关与 ⋮ 菜单同 32dp 宽槽对齐。
+                    if (widget.editable) ...[
+                      if ('${agent['scope'] ?? 'user'}' == 'user')
+                        SizedBox(
+                          width: 32,
+                          height: 22,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Switch(
+                              value: enabled,
+                              onChanged: widget.onToggle,
+                            ),
                           ),
                         ),
-                      )
-                    else if (o != null)
-                      SizedBox(
-                        width: 32,
-                        height: 32,
-                        child: Icon(
-                          _expanded ? Icons.expand_less : Icons.expand_more,
-                          size: 20,
-                          color: context.colors.foregroundSubtle,
-                        ),
-                      ),
-                    // 晚到一路复核建议8：可编辑行的 ⋮ 槽在非可编辑
-                    // 行缺席=开关列错位 32dp（首末卡开关中心 300 vs 330）
-                    // ——非可编辑行补同宽占位，行尾三槽恒定。
-                    if (!widget.editable) const SizedBox(width: 32, height: 40)
-                    else
                       SizedBox(
                         width: 32,
                         height: 40,
@@ -871,34 +1034,53 @@ class _AgentTileState extends State<_AgentTile> {
                           ],
                         ),
                       ),
+                    ] else if (o != null)
+                      SizedBox(
+                        width: 28,
+                        height: 32,
+                        child: Center(
+                          child: Icon(
+                            _expanded ? Icons.expand_less : Icons.expand_more,
+                            size: 20,
+                            color: context.colors.foregroundSubtle,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
                 // 展开配置区（内置/插件行）：「模型/思考档」两只规范行，
-                // 48dp 触控目标。
+                // 44dp+ 触控目标；左列自适应宽度禁止英文断词。
                 if (o != null && _expanded) ...[
-                  Divider(height: 20, color: context.colors.border),
-                  // 1.0.9 验收：模型选择改分组弹层（provider 分组+
-                  // 套餐徽标，与输入框模型弹层同范式）；思考档仍为
-                  // 小列表下拉。
+                  Divider(height: 18, color: context.colors.border),
                   _ModelPickerRow(
                     rowKey: 'override-model-${widget.agent['id']}',
                     rowLabel: '模型',
-                    label: o.modelValue == null
-                        ? tr('继承默认')
-                        : _modelLabel(o.modelValue!),
+                    label: o.modelValue != null
+                        ? _modelLabel(o.modelValue!)
+                        : o.supportsFollowMain
+                        ? (o.mode == SubagentModelMode.followMain
+                              ? tr('跟随主模型')
+                              : tr('默认（自动匹配）'))
+                        : tr('继承默认'),
                     catalog: o.models,
                     currentValue: o.modelValue,
+                    supportsFollowMain: o.supportsFollowMain,
+                    inheritParent: o.mode == SubagentModelMode.followMain,
+                    enabled: !o.saving,
                     onSelected: o.onPickModel,
                   ),
                   _overrideRow(
                     context: context,
                     chipKey: 'override-thought',
                     rowLabel: '思考档',
-                    label: o.thought ?? '思考·继承',
-                    enabled: o.baseModelValue != null,
+                    label: o.thought == null
+                        ? tr('继承')
+                        : _thoughtLevelLabel(o.thought!),
+                    enabled: !o.saving && o.baseModelValue != null,
                     items: [
-                      ('', '思考·继承'),
-                      for (final l in o.thoughtLevels) (l, l),
+                      ('', tr('继承')),
+                      for (final l in o.thoughtLevels)
+                        (l, _thoughtLevelLabel(l)),
                     ],
                     initialValue: o.thought,
                     onSelected: o.onPickThought,
@@ -923,7 +1105,7 @@ class _AgentTileState extends State<_AgentTile> {
     required void Function(String? value) onSelected,
     bool enabled = true,
   }) {
-    final dim = enabled ? 1.0 : 0.45;
+    final dim = enabled ? 1.0 : 0.62;
     return Opacity(
       opacity: dim,
       child: PopupMenuButton<String>(
@@ -937,46 +1119,71 @@ class _AgentTileState extends State<_AgentTile> {
             PopupMenuItem(
               value: value,
               height: 40,
-              child: Text(
-                name,
-                translate: false,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: AppType.uiCaption),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    name,
+                    translate: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: AppType.uiCaption),
+                  ),
+                  // 当前值打勾：菜单展开时会盖住行内的当前值，没有标记
+                  // 看不出选的是哪档（英文文案更宽时整行都被盖住）。
+                  // 「继承」项的值是空串，而当前值为 null：两者同义。
+                  if (value == (initialValue ?? '')) ...[
+                    const SizedBox(width: 8),
+                    Icon(Icons.check, size: 16, color: context.colors.brandAccent),
+                  ],
+                ],
               ),
             ),
         ],
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 56,
-                child: Text(
-                  rowLabel,
-                  style: TextStyle(
-                    fontSize: AppType.uiCaption,
-                    color: context.colors.foregroundSubtle,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Padding(
+            padding: const EdgeInsets.only(left: 4, top: 8, bottom: 8),
+            child: Row(
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 56),
+                  child: Text(
+                    rowLabel,
+                    softWrap: false,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: AppType.uiCaption,
+                      color: context.colors.foregroundSubtle,
+                    ),
                   ),
                 ),
-              ),
-              Expanded(
-                child: Text(
-                  label,
-                  translate: false,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AppType.uiCaption,
-                    fontWeight: FontWeight.w500,
-                    color: context.colors.foreground,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    label,
+                    translate: false,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.uiCaption,
+                      fontWeight: FontWeight.w500,
+                      color: context.colors.foreground,
+                    ),
                   ),
                 ),
-              ),
-              Icon(
-                Icons.arrow_drop_down,
-                size: 18,
-                color: context.colors.foregroundSubtle,
-              ),
-            ],
+                const SizedBox(width: 4),
+                SizedBox(
+                  width: 28,
+                  child: Center(
+                    child: Icon(
+                      Icons.arrow_drop_down,
+                      size: 18,
+                      color: context.colors.foregroundSubtle,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -984,24 +1191,29 @@ class _AgentTileState extends State<_AgentTile> {
   }
 }
 
-/// 打开子代理模型分组选择弹层；返回所选 value（空串=继承默认，
-/// null=dismiss 未改）。design_guard 守卫与 [_ModelPickerRow] 共用入口。
+/// 打开子代理模型分组选择弹层；返回所选 value（空串=默认/清除覆盖，
+/// [kSubagentFollowMainValue]=跟随主模型，null=dismiss 未改）。
+/// design_guard 守卫与 [_ModelPickerRow] 共用入口。
 Future<String?> showSubagentModelSheet(
   BuildContext context, {
   required List<Map<String, dynamic>> catalog,
   String? currentValue,
+  bool supportsFollowMain = false,
+  bool inheritParent = false,
 }) {
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    // 对抗审查③中：SafeArea（滚到底不被手势条遮挡）+ 滚动体高度上限
+    // 对抗审查发现：SafeArea（滚到底不被手势条遮挡）+ 滚动体高度上限
     // ——两项均为 composer showModelSheet 对位保护（isScrollControlled
     // 下无界 SingleChildScrollView 会恒占满全屏高）。
     builder: (sheetContext) => SafeArea(
       child: _SubagentModelSheet(
         catalog: catalog,
         currentValue: currentValue,
+        supportsFollowMain: supportsFollowMain,
+        inheritParent: inheritParent,
       ),
     ),
   );
@@ -1017,6 +1229,9 @@ class _ModelPickerRow extends StatelessWidget {
   final String label;
   final List<Map<String, dynamic>> catalog;
   final String? currentValue;
+  final bool supportsFollowMain;
+  final bool inheritParent;
+  final bool enabled;
   final void Function(String? value) onSelected;
 
   const _ModelPickerRow({
@@ -1025,6 +1240,9 @@ class _ModelPickerRow extends StatelessWidget {
     required this.label,
     required this.catalog,
     required this.currentValue,
+    this.supportsFollowMain = false,
+    this.inheritParent = false,
+    this.enabled = true,
     required this.onSelected,
   });
 
@@ -1033,6 +1251,8 @@ class _ModelPickerRow extends StatelessWidget {
       context,
       catalog: catalog,
       currentValue: currentValue,
+      supportsFollowMain: supportsFollowMain,
+      inheritParent: inheritParent,
     );
     if (picked == null) return; // dismiss=不改
     onSelected(picked.isEmpty ? null : picked);
@@ -1040,42 +1260,58 @@ class _ModelPickerRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      key: ValueKey(rowKey),
-      borderRadius: BorderRadius.circular(AppRadius.sm),
-      onTap: () => _open(context),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 56,
-              child: Text(
-                rowLabel,
-                style: TextStyle(
-                  fontSize: AppType.uiCaption,
-                  color: context.colors.foregroundSubtle,
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.62,
+      child: InkWell(
+        key: ValueKey(rowKey),
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        onTap: enabled ? () => _open(context) : null,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Padding(
+            padding: const EdgeInsets.only(left: 4, top: 8, bottom: 8),
+            child: Row(
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 56),
+                  child: Text(
+                    rowLabel,
+                    softWrap: false,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: AppType.uiCaption,
+                      color: context.colors.foregroundSubtle,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            Expanded(
-              child: Text(
-                label,
-                translate: false,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: AppType.uiCaption,
-                  fontWeight: FontWeight.w500,
-                  color: context.colors.foreground,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    label,
+                    translate: false,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.uiCaption,
+                      fontWeight: FontWeight.w500,
+                      color: context.colors.foreground,
+                    ),
+                  ),
                 ),
-              ),
+                const SizedBox(width: 4),
+                SizedBox(
+                  width: 28,
+                  child: Center(
+                    child: Icon(
+                      Icons.arrow_drop_down,
+                      size: 18,
+                      color: context.colors.foregroundSubtle,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            Icon(
-              Icons.arrow_drop_down,
-              size: 18,
-              color: context.colors.foregroundSubtle,
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -1089,8 +1325,15 @@ class _ModelPickerRow extends StatelessWidget {
 class _SubagentModelSheet extends StatefulWidget {
   final List<Map<String, dynamic>> catalog;
   final String? currentValue;
+  final bool supportsFollowMain;
+  final bool inheritParent;
 
-  const _SubagentModelSheet({required this.catalog, required this.currentValue});
+  const _SubagentModelSheet({
+    required this.catalog,
+    required this.currentValue,
+    this.supportsFollowMain = false,
+    this.inheritParent = false,
+  });
 
   @override
   State<_SubagentModelSheet> createState() => _SubagentModelSheetState();
@@ -1158,7 +1401,7 @@ class _SubagentModelSheetState extends State<_SubagentModelSheet> {
         .where((g) => g.value.any((v) => v.value == widget.currentValue))
         .map((g) => g.key)
         .firstOrNull;
-    // 对抗审查③高危：空目录（装载窗口期/装载失败）时 ordered.first
+    // 对抗审查发现：空目录（装载窗口期/装载失败）时 ordered.first
     // 抛 StateError——composer 原版由上游 options.isEmpty 早退保护，
     // 本弹层的「继承默认」恒首行语义=空目录只渲染该行，不崩。
     final defaultOpen = ordered.isEmpty ? null : selectedGroup ?? ordered.first.key;
@@ -1172,7 +1415,7 @@ class _SubagentModelSheetState extends State<_SubagentModelSheet> {
         borderRadius: BorderRadius.circular(AppRadius.sm),
         onTap: () => setState(() => _collapsedByGroup[key] = !collapsed(key)),
         child: Padding(
-          padding: const EdgeInsets.only(left: 4, top: 10, bottom: 4),
+          padding: const EdgeInsets.only(left: 4, top: 10, bottom: 4, right: 8),
           child: Row(
             children: [
               Icon(
@@ -1181,44 +1424,62 @@ class _SubagentModelSheetState extends State<_SubagentModelSheet> {
                 color: c.foregroundSubtle,
               ),
               const SizedBox(width: 2),
-              Flexible(
-                child: Text(
-                  meta.label,
-                  translate: false,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: AppType.uiCaption,
-                    fontWeight: FontWeight.w600,
-                    color: c.foregroundSubtle,
-                  ),
+              Expanded(
+                child: Row(
+                  children: [
+                    if (meta.label.isNotEmpty) ...[
+                      Flexible(
+                        child: Text(
+                          meta.label,
+                          translate: false,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: AppType.uiCaption,
+                            fontWeight: FontWeight.w600,
+                            color: c.foregroundSubtle,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: c.brandAccent.withValues(alpha: AppAlpha.faint),
+                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                      ),
+                      child: Text(
+                        meta.badge,
+                        translate: false,
+                        style: TextStyle(
+                          fontSize: AppType.uiXs,
+                          // 深色目检（对抗审查发现）：brandAccent 在 8% 淡底上
+                          // 4.33:1 略低于小字 AA 线；亮蓝档 5.92:1（浅色=本尊）。
+                          color: c.brandAccentBright,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                decoration: BoxDecoration(
-                  color: c.brandAccent.withValues(alpha: AppAlpha.faint),
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                ),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 16),
                 child: Text(
-                  meta.badge,
+                  '${groups[key]!.length}',
                   translate: false,
+                  softWrap: false,
+                  maxLines: 1,
+                  textAlign: TextAlign.end,
                   style: TextStyle(
                     fontSize: AppType.uiXs,
-                    // 深色目检（对抗审查回填）：brandAccent 在 8% 淡底上
-                    // 4.33:1 略低于小字 AA 线；亮蓝档 5.92:1（浅色=本尊）。
-                    color: c.brandAccentBright,
-                    fontWeight: FontWeight.w500,
+                    color: c.foregroundSubtle,
                   ),
-                ),
-              ),
-              const Spacer(),
-              Text(
-                '${groups[key]!.length}',
-                style: TextStyle(
-                  fontSize: AppType.uiXs,
-                  color: c.foregroundSubtle,
                 ),
               ),
             ],
@@ -1303,39 +1564,156 @@ class _SubagentModelSheetState extends State<_SubagentModelSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // 「继承默认」恒首行（null=清除覆盖/继承会话默认）。
-                  InkWell(
-                    key: const ValueKey('subagent-model-inherit'),
-                    onTap: () => Navigator.of(context).pop(''),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 40),
-                      child: Padding(
-                      padding: const EdgeInsets.only(
-                        left: 4, top: 9, bottom: 9, right: 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '继承默认',
-                              style: TextStyle(
-                                fontSize: AppType.uiBase,
-                                fontWeight:
-                                    widget.currentValue == null
-                                        ? FontWeight.w600
-                                        : FontWeight.w400,
-                                color: widget.currentValue == null
-                                    ? c.brandAccent
-                                    : c.foreground,
+                  // 首行：内置三态为「默认（自动匹配）」，插件两态为「继承默认」
+                  // （空串值，由 [_ModelPickerRow] 映射 null=清除覆盖）。
+                  Builder(
+                    builder: (_) {
+                      final isDefaultSelected =
+                          widget.currentValue == null &&
+                          !(widget.supportsFollowMain && widget.inheritParent);
+                      return InkWell(
+                        key: const ValueKey('subagent-model-inherit'),
+                        onTap: () => Navigator.of(context).pop(''),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 44),
+                          child: Padding(
+                            padding: const EdgeInsets.only(
+                              left: 4,
+                              top: 9,
+                              bottom: 9,
+                              right: 8,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        widget.supportsFollowMain
+                                            ? '默认（自动匹配）'
+                                            : '继承默认',
+                                        style: TextStyle(
+                                          fontSize: AppType.uiBase,
+                                          fontWeight: isDefaultSelected
+                                              ? FontWeight.w600
+                                              : FontWeight.w400,
+                                          color: isDefaultSelected
+                                              ? c.brandAccent
+                                              : c.foreground,
+                                        ),
+                                      ),
+                                      if (widget.supportsFollowMain)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 2,
+                                          ),
+                                          child: Text(
+                                            '编程套餐的 GLM-5.4 / GLM-5.3 会话用 GLM-5.3-Flash，其余跟随主模型',
+                                            style: TextStyle(
+                                              fontSize: AppType.uiXs,
+                                              color: c.foregroundSubtle,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                SizedBox(
+                                  width: 16,
+                                  child: isDefaultSelected
+                                      ? Icon(
+                                          Icons.check,
+                                          size: 16,
+                                          color: c.brandAccent,
+                                        )
+                                      : null,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  // 4.1.2 内置子智能体第二态「跟随主模型」（插件子代理不显示）。
+                  if (widget.supportsFollowMain)
+                    Builder(
+                      builder: (_) {
+                        final isFollowSelected =
+                            widget.currentValue == null && widget.inheritParent;
+                        return InkWell(
+                          key: const ValueKey('subagent-model-follow-main'),
+                          onTap: () => Navigator.of(
+                            context,
+                          ).pop(kSubagentFollowMainValue),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 44),
+                            child: Padding(
+                              padding: const EdgeInsets.only(
+                                left: 4,
+                                top: 9,
+                                bottom: 9,
+                                right: 8,
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          '跟随主模型',
+                                          style: TextStyle(
+                                            fontSize: AppType.uiBase,
+                                            fontWeight: isFollowSelected
+                                                ? FontWeight.w600
+                                                : FontWeight.w400,
+                                            color: isFollowSelected
+                                                ? c.brandAccent
+                                                : c.foreground,
+                                          ),
+                                        ),
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 2,
+                                          ),
+                                          child: Text(
+                                            '始终使用当前会话的主模型',
+                                            style: TextStyle(
+                                              fontSize: AppType.uiXs,
+                                              color: c.foregroundSubtle,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  SizedBox(
+                                    width: 16,
+                                    child: isFollowSelected
+                                        ? Icon(
+                                            Icons.check,
+                                            size: 16,
+                                            color: c.brandAccent,
+                                          )
+                                        : null,
+                                  ),
+                                ],
                               ),
                             ),
                           ),
-                          if (widget.currentValue == null)
-                            Icon(Icons.check, size: 16, color: c.brandAccent),
-                        ],
-                      ),
-                      ),
+                        );
+                      },
                     ),
-                  ),
+                  if (ordered.isNotEmpty)
+                    Divider(height: 12, color: c.border),
                   for (final g in ordered) ...[
                     header(g.key),
                     if (!collapsed(g.key))
@@ -1378,9 +1756,22 @@ class _AgentEditorSheetState extends State<_AgentEditorSheet> {
   late final _maxTurns = TextEditingController(
     text: '${widget.agent?['maxTurns'] ?? ''}',
   );
-  String? _nameError;
+  // 官方 4.2.0（SubagentsSection.tsx:959-981）：字符错误输入时实时显示；
+  // 长度、保留名错误在点过一次保存后显示。
+  bool _nameSubmitted = false;
   String? _descriptionError;
   String? _promptError;
+
+  /// 名称输入框当前的错误（未翻译的中文源串，显示处过 tr）；null=无错误。
+  String? get _nameError {
+    final name = _name.text.trim();
+    final problem =
+        subagentNameLiveProblem(name) ??
+        (_nameSubmitted ? subagentNameSubmitProblem(name) : null);
+    return problem == null
+        ? null
+        : subagentNameProblemText(problem, name: name);
+  }
 
   /// （WR 对齐）：模型/思考档（官方 SubAgentConfig.modelSelection；
   /// 目录源=当前活跃会话的 getTaskConfigOptions，与模型面板同源）。
@@ -1514,19 +1905,30 @@ class _AgentEditorSheetState extends State<_AgentEditorSheet> {
           const SizedBox(height: 12),
           TextField(
             controller: _name,
+            // 字符错误实时显示：每次输入重算（官方 nameCharactersInvalid）。
+            onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               labelText: tr('名称'),
-              errorText: _nameError,
+              errorText: _nameError == null ? null : tr(_nameError!),
+              // 没有错误时常驻规则提示；提示与错误在窄屏都会折行，给足
+              // 行数，不用省略号截断。
+              helperText: tr(kSubagentNameHint),
+              helperMaxLines: 3,
+              errorMaxLines: 3,
               border: const OutlineInputBorder(),
               isDense: true,
             ),
           ),
-          const SizedBox(height: 8),
+          // 名称框下多了一行提示／错误文案，与下一个字段的标签之间要留够
+          // 间距，否则两行小字会被连读成一段（两处复核均报同一问题）。
+          const SizedBox(height: 12),
           TextField(
             controller: _description,
             decoration: InputDecoration(
               labelText: tr('描述（一句话）'),
-              errorText: _descriptionError,
+              errorText: _descriptionError == null
+                  ? null
+                  : tr(_descriptionError!),
               border: const OutlineInputBorder(),
               isDense: true,
             ),
@@ -1537,7 +1939,7 @@ class _AgentEditorSheetState extends State<_AgentEditorSheet> {
             maxLines: 5,
             decoration: InputDecoration(
               labelText: tr('系统提示词'),
-              errorText: _promptError,
+              errorText: _promptError == null ? null : tr(_promptError!),
               border: const OutlineInputBorder(),
               isDense: true,
               alignLabelWithHint: true,
@@ -1644,29 +2046,22 @@ class _AgentEditorSheetState extends State<_AgentEditorSheet> {
                   foregroundColor: context.colors.onBrand,
                 ),
                 onPressed: () {
-                  // 官方校验（SubagentsSection.tsx:929-959）。
+                  // 官方校验（SubagentsSection.tsx:929-959；4.2.0 起保留名
+                  // 两边转小写比较）：名称规则见 core/subagent_name_rules.dart。
+                  // 点过保存后各字段错误由当前值派生，一次把不合规的都标出来。
                   final name = _name.text.trim();
                   final desc = _description.text.trim();
                   final prompt = _systemPrompt.text.trim();
-                  if (name.length < 3 ||
-                      name.length > 50 ||
-                      !RegExp(r'^[a-zA-Z0-9-]+$').hasMatch(name)) {
-                    setState(() => _nameError = '3-50 字符，仅字母/数字/连字符');
-                    return;
-                  }
-                  if (desc.isEmpty) {
-                    setState(() => _descriptionError = '描述不能为空');
-                    return;
-                  }
-                  if (prompt.isEmpty) {
-                    setState(() => _promptError = '系统提示词不能为空');
-                    return;
-                  }
                   setState(() {
-                    _nameError = null;
-                    _descriptionError = null;
-                    _promptError = null;
+                    _nameSubmitted = true;
+                    _descriptionError = desc.isEmpty ? '描述不能为空' : null;
+                    _promptError = prompt.isEmpty ? '系统提示词不能为空' : null;
                   });
+                  if (_nameError != null ||
+                      _descriptionError != null ||
+                      _promptError != null) {
+                    return;
+                  }
                   final maxTurns = int.tryParse(_maxTurns.text.trim());
                   Navigator.pop(context, {
                     'name': name,

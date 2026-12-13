@@ -7,6 +7,8 @@ import 'package:webview_flutter/webview_flutter.dart';
 import '../core/localized_text.dart';
 import '../core/theme.dart';
 import '../core/webview_errors.dart';
+import '../state/app_state_scope.dart';
+import '../state/ui_prefs.dart';
 import '../transport/marketing_client.dart';
 
 /// 仅允许本地文档内部地址；SDK 的子资源/XHR 由页面 CSP 单独收窄。
@@ -198,15 +200,58 @@ class MarketingCaptchaPage extends StatefulWidget {
 
 class _MarketingCaptchaPageState extends State<MarketingCaptchaPage> {
   WebViewController? _controller;
+  UiPrefs? _uiPrefs;
   Timer? _initTimer;
   Timer? _overallTimer;
   bool _completed = false;
   bool _interactive = false;
   String? _error;
 
+  bool get _welfareEnabled => _uiPrefs?.welfareEnabled ?? true;
+
+  void _onPrefsChanged() {
+    if (!_welfareEnabled) {
+      _abortDisabled();
+    }
+  }
+
+  void _detachPrefsAndTimers() {
+    _initTimer?.cancel();
+    _overallTimer?.cancel();
+    _uiPrefs?.removeListener(_onPrefsChanged);
+  }
+
+  void _abortDisabled({bool deferToPostFrame = false}) {
+    if (_completed) return;
+    _completed = true;
+    _detachPrefsAndTimers();
+    if (!deferToPostFrame) {
+      if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
+        Navigator.of(context).pop(null);
+      }
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
+        Navigator.of(context).pop(null);
+      }
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final nextPrefs = AppStateScope.maybeOf(context)?.uiPrefs;
+    if (!_completed && !identical(_uiPrefs, nextPrefs)) {
+      _uiPrefs?.removeListener(_onPrefsChanged);
+      _uiPrefs = nextPrefs;
+      _uiPrefs?.addListener(_onPrefsChanged);
+    }
+    if (!_welfareEnabled) {
+      _abortDisabled(deferToPostFrame: true);
+      return;
+    }
     if (_controller != null) return;
     if (MarketingCaptchaPage.debugDisableWebView) {
       _error = 'WebView unavailable in this environment';
@@ -247,7 +292,7 @@ class _MarketingCaptchaPageState extends State<MarketingCaptchaPage> {
 
   void _load() {
     final controller = _controller;
-    if (controller == null || _completed) return;
+    if (controller == null || _completed || !_welfareEnabled) return;
     _log(
       '加载验证页 region=${widget.config.region} '
       'prefix=${widget.config.prefix} scene=${widget.config.sceneId} '
@@ -333,17 +378,17 @@ class _MarketingCaptchaPageState extends State<MarketingCaptchaPage> {
   }
 
   void _succeed(String param) {
-    if (_completed || !mounted) return;
+    if (_completed || !mounted || !_welfareEnabled) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
     _completed = true;
-    _initTimer?.cancel();
-    _overallTimer?.cancel();
+    _detachPrefsAndTimers();
     Navigator.of(context).pop(
       MarketingCaptchaProof(verifyParam: param, region: widget.config.region),
     );
   }
 
   void _retry() {
-    if (_completed) return;
+    if (_completed || !_welfareEnabled) return;
     setState(() {
       _error = null;
       _interactive = false;
@@ -353,6 +398,7 @@ class _MarketingCaptchaPageState extends State<MarketingCaptchaPage> {
 
   @override
   void dispose() {
+    _uiPrefs?.removeListener(_onPrefsChanged);
     _initTimer?.cancel();
     _overallTimer?.cancel();
     super.dispose();
@@ -362,7 +408,14 @@ class _MarketingCaptchaPageState extends State<MarketingCaptchaPage> {
   Widget build(BuildContext context) {
     final controller = _controller;
     final error = _error;
-    return Scaffold(
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          _completed = true;
+          _detachPrefsAndTimers();
+        }
+      },
+      child: Scaffold(
       backgroundColor: context.colors.background,
       appBar: AppBar(
         backgroundColor: context.colors.background,
@@ -462,6 +515,7 @@ class _MarketingCaptchaPageState extends State<MarketingCaptchaPage> {
                   ),
               ],
             ),
+      ),
     );
   }
 }

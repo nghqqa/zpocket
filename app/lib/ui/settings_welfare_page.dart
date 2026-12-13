@@ -62,6 +62,15 @@ class _WelfareHumanCheckDialogState extends State<_WelfareHumanCheckDialog> {
   late WelfareArithmeticChallenge _challenge;
   bool _solved = false;
   String? _errorText;
+  bool _autoDismissed = false;
+  bool _popped = false;
+
+  void _popOnce(bool result) {
+    if (_popped || !mounted) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    _popped = true;
+    Navigator.of(context).pop(result);
+  }
 
   @override
   void initState() {
@@ -107,9 +116,14 @@ class _WelfareHumanCheckDialogState extends State<_WelfareHumanCheckDialog> {
   }
 
   void _onSubmitted(String raw) {
+    final app = AppStateScope.maybeOf(context);
+    if (app != null && !app.uiPrefs.welfareEnabled) {
+      _popOnce(false);
+      return;
+    }
     final ok = _challenge.verify(raw);
     if (ok) {
-      Navigator.of(context).pop(true);
+      _popOnce(true);
       return;
     }
     setState(() {
@@ -120,8 +134,30 @@ class _WelfareHumanCheckDialogState extends State<_WelfareHumanCheckDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final app = AppStateScope.maybeOf(context);
+    if (app == null) return _buildDialog(context, featureEnabled: true);
+    return ListenableBuilder(
+      listenable: app.uiPrefs,
+      builder: (context, _) {
+        final enabled = app.uiPrefs.welfareEnabled;
+        if (!enabled && !_autoDismissed) {
+          _autoDismissed = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _popOnce(false);
+          });
+        }
+        return _buildDialog(context, featureEnabled: enabled);
+      },
+    );
+  }
+
+  Widget _buildDialog(BuildContext context, {required bool featureEnabled}) {
     final c = context.colors;
-    return AlertDialog(
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _popped = true;
+      },
+      child: AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       titlePadding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
       contentPadding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
@@ -243,7 +279,7 @@ class _WelfareHumanCheckDialogState extends State<_WelfareHumanCheckDialog> {
         TextButton(
           key: const ValueKey('welfare-check-cancel'),
           style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-          onPressed: () => Navigator.of(context).pop(false),
+          onPressed: () => _popOnce(false),
           child: const Text('取消'),
         ),
         FilledButton(
@@ -253,10 +289,13 @@ class _WelfareHumanCheckDialogState extends State<_WelfareHumanCheckDialog> {
             backgroundColor: c.brandAccent,
             foregroundColor: c.onBrandAccent,
           ),
-          onPressed: _solved ? () => Navigator.of(context).pop(true) : null,
+          onPressed: (_solved && featureEnabled)
+              ? () => _popOnce(true)
+              : null,
           child: const Text('确认领取'),
         ),
       ],
+      ),
     );
   }
 }
@@ -293,6 +332,8 @@ class SettingsWelfarePage extends StatefulWidget {
 class _SettingsWelfarePageState extends State<SettingsWelfarePage> {
   WelfareCenterController? _ctrl;
   bool _initialRequested = false;
+  bool _togglingEnabled = false;
+  int _toggleSeq = 0;
   int _lastAccountRev = -1;
 
   @override
@@ -317,17 +358,58 @@ class _SettingsWelfarePageState extends State<SettingsWelfarePage> {
     final ctrl = app.ensureWelfareCenter();
     _ctrl = ctrl;
     final rev = app.accountChangeRevision;
+    if (!app.uiPrefs.welfareEnabled) {
+      _initialRequested = false;
+      _lastAccountRev = rev;
+      return;
+    }
     if (!_initialRequested) {
       _initialRequested = true;
       _lastAccountRev = rev;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(ctrl.refreshAll());
+        if (mounted && app.uiPrefs.welfareEnabled) unawaited(ctrl.refreshAll());
       });
     } else if (_lastAccountRev != rev) {
       _lastAccountRev = rev;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(ctrl.refreshAll());
+        if (mounted && app.uiPrefs.welfareEnabled) unawaited(ctrl.refreshAll());
       });
+    }
+  }
+
+  Future<void> _toggleWelfareEnabled(
+    AppState app,
+    WelfareCenterController ctrl,
+    bool enabled,
+  ) async {
+    final seq = ++_toggleSeq;
+    if (enabled) {
+      // 先占位防止开启过渡期 didChangeDependencies 重复触发 refreshAll，也避免闪现「暂无已登录账号」。
+      setState(() {
+        _initialRequested = true;
+        _togglingEnabled = true;
+        _lastAccountRev = app.accountChangeRevision;
+      });
+    } else {
+      setState(() {
+        _initialRequested = false;
+        _togglingEnabled = false;
+      });
+    }
+    try {
+      await app.setWelfareEnabled(enabled, checkNotifications: false);
+      if (!mounted || seq != _toggleSeq) return;
+      if (enabled && app.uiPrefs.welfareEnabled) {
+        _initialRequested = true;
+        _lastAccountRev = app.accountChangeRevision;
+        await ctrl.refreshAll(forceBalance: true);
+      } else {
+        _initialRequested = false;
+      }
+    } finally {
+      if (mounted && seq == _toggleSeq && _togglingEnabled) {
+        setState(() => _togglingEnabled = false);
+      }
     }
   }
 
@@ -342,7 +424,7 @@ class _SettingsWelfarePageState extends State<SettingsWelfarePage> {
     try {
       await app.reattachAfterAccountLogin();
     } catch (_) {}
-    if (!mounted) return;
+    if (!mounted || !app.uiPrefs.welfareEnabled) return;
     await ctrl.refreshAll(forceBalance: true);
   }
 
@@ -350,6 +432,8 @@ class _SettingsWelfarePageState extends State<SettingsWelfarePage> {
     WelfareCenterController ctrl,
     WelfareAccountEntry entry,
   ) async {
+    final app = AppStateScope.of(context);
+    if (!app.uiPrefs.welfareEnabled) return;
     final delivery = entry.delivery;
     if (delivery == null) return;
     final rawTitle = (delivery.title ?? '').trim();
@@ -364,13 +448,13 @@ class _SettingsWelfarePageState extends State<SettingsWelfarePage> {
       rewardName: rewardName,
       challengeBuilder: SettingsWelfarePage.debugChallengeBuilder,
     );
-    if (!confirmed || !mounted) return;
+    if (!confirmed || !mounted || !app.uiPrefs.welfareEnabled) return;
 
     final outcome = await ctrl.claimForAccount(
       accountId: entry.account.id,
       expectedDelivery: delivery,
       captchaLauncher: (config) async {
-        if (!mounted) return null;
+        if (!mounted || !app.uiPrefs.welfareEnabled) return null;
         final seam = SettingsWelfarePage.debugCaptchaLauncher;
         if (seam != null) return seam(context, config);
         return Navigator.of(context).push<MarketingCaptchaProof>(
@@ -383,7 +467,7 @@ class _SettingsWelfarePageState extends State<SettingsWelfarePage> {
         );
       },
     );
-    if (!mounted) return;
+    if (!mounted || !app.uiPrefs.welfareEnabled) return;
 
     if (outcome.success) {
       final sep = L10n.resolvedLocale == 'en-US' ? ', ' : '、';
@@ -421,6 +505,7 @@ class _SettingsWelfarePageState extends State<SettingsWelfarePage> {
     WelfareCenterController ctrl,
     WelfareAccountEntry entry,
   ) async {
+    if (!AppStateScope.of(context).uiPrefs.welfareEnabled) return;
     final delivery = entry.delivery;
     if (delivery == null) return;
     await ctrl.dismissForAccount(entry.account.id, delivery.campaignId);
@@ -444,28 +529,34 @@ class _SettingsWelfarePageState extends State<SettingsWelfarePage> {
         ),
         actions: [
           ListenableBuilder(
-            listenable: ctrl,
-            builder: (context, _) => IconButton(
-              key: const ValueKey('welfare-refresh'),
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              tooltip: tr('刷新'),
-              icon: const Icon(Icons.refresh, size: 20),
-              onPressed: ctrl.refreshing
-                  ? null
-                  : () => unawaited(ctrl.refreshAll(forceBalance: true)),
-            ),
+            listenable: Listenable.merge([app.uiPrefs, ctrl]),
+            builder: (context, _) {
+              if (!app.uiPrefs.welfareEnabled) {
+                return const SizedBox.shrink();
+              }
+              return IconButton(
+                key: const ValueKey('welfare-refresh'),
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                tooltip: tr('刷新'),
+                icon: const Icon(Icons.refresh, size: 20),
+                onPressed: ctrl.refreshing
+                    ? null
+                    : () => unawaited(ctrl.refreshAll(forceBalance: true)),
+              );
+            },
           ),
         ],
       ),
       body: SafeArea(
         top: false,
         child: ListenableBuilder(
-          listenable: Listenable.merge([ctrl, L10n.changes]),
+          listenable: Listenable.merge([app.uiPrefs, ctrl, L10n.changes]),
           builder: (context, _) {
+            final enabled = app.uiPrefs.welfareEnabled;
             final entries = ctrl.entries;
             return Column(
               children: [
-                if (ctrl.refreshing)
+                if (enabled && (ctrl.refreshing || _togglingEnabled))
                   LinearProgressIndicator(
                     minHeight: 2,
                     color: context.colors.brandAccent,
@@ -485,31 +576,43 @@ class _SettingsWelfarePageState extends State<SettingsWelfarePage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            _IntroBanner(),
+                            _WelfareMasterToggleCard(
+                              enabled: enabled,
+                              onChanged: (v) =>
+                                  unawaited(_toggleWelfareEnabled(app, ctrl, v)),
+                            ),
                             const SizedBox(height: 12),
-                            if (entries.isEmpty && !ctrl.refreshing)
-                              _EmptyAccountsCard(
-                                onLogin: () => _openLoginAndRefresh(app, ctrl),
-                              )
-                            else
-                              for (var i = 0; i < entries.length; i++) ...[
-                                if (i > 0) const SizedBox(height: 12),
-                                _WelfareAccountCard(
-                                  entry: entries[i],
-                                  onClaim: () => unawaited(
-                                    _handleClaim(ctrl, entries[i]),
+                            if (!enabled)
+                              const _WelfareDisabledCard()
+                            else ...[
+                              _IntroBanner(),
+                              const SizedBox(height: 12),
+                              if (entries.isEmpty &&
+                                  !ctrl.refreshing &&
+                                  !_togglingEnabled)
+                                _EmptyAccountsCard(
+                                  onLogin: () => _openLoginAndRefresh(app, ctrl),
+                                )
+                              else
+                                for (var i = 0; i < entries.length; i++) ...[
+                                  if (i > 0) const SizedBox(height: 12),
+                                  _WelfareAccountCard(
+                                    entry: entries[i],
+                                    onClaim: () => unawaited(
+                                      _handleClaim(ctrl, entries[i]),
+                                    ),
+                                    onDismiss: () => unawaited(
+                                      _handleDismiss(ctrl, entries[i]),
+                                    ),
+                                    onRetry: () => unawaited(
+                                      ctrl.retryAccount(entries[i].account.id),
+                                    ),
+                                    onRelogin: () => unawaited(
+                                      _openLoginAndRefresh(app, ctrl),
+                                    ),
                                   ),
-                                  onDismiss: () => unawaited(
-                                    _handleDismiss(ctrl, entries[i]),
-                                  ),
-                                  onRetry: () => unawaited(
-                                    ctrl.retryAccount(entries[i].account.id),
-                                  ),
-                                  onRelogin: () => unawaited(
-                                    _openLoginAndRefresh(app, ctrl),
-                                  ),
-                                ),
-                              ],
+                                ],
+                            ],
                           ],
                         ),
                       ),
@@ -520,6 +623,97 @@ class _SettingsWelfarePageState extends State<SettingsWelfarePage> {
             );
           },
         ),
+      ),
+    );
+  }
+}
+
+class _WelfareMasterToggleCard extends StatelessWidget {
+  const _WelfareMasterToggleCard({
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final bool enabled;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Material(
+      key: const ValueKey('welfare-feature-card'),
+      color: c.card,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: c.borderFaint),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SwitchListTile(
+        key: const ValueKey('welfare-feature-toggle'),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        value: enabled,
+        onChanged: onChanged,
+        title: const Text(
+          '官方福利功能',
+          style: TextStyle(
+            fontSize: AppType.uiBase,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        subtitle: Text(
+          enabled
+              ? '关闭后将立即停用首页福利卡、活动查询、手动领取并清理福利提醒'
+              : '默认关闭。开启后将恢复首页福利卡、活动查询、手动领取与福利提醒',
+          style: const TextStyle(fontSize: AppType.uiCaption),
+        ),
+      ),
+    );
+  }
+}
+
+class _WelfareDisabledCard extends StatelessWidget {
+  const _WelfareDisabledCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Container(
+      key: const ValueKey('welfare-disabled-card'),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: c.card,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.borderFaint),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.card_giftcard_outlined,
+            size: 36,
+            color: c.foregroundSubtle,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '官方福利功能已关闭',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: AppType.uiBase,
+              fontWeight: FontWeight.w600,
+              color: c.foreground,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '关闭期间不会发起官方福利活动查询、首页福利卡展示、手动领取或福利提醒通知。基础订阅用量与已生效福利包余量仍可在「订阅用量」和首页「用量速览」中正常查看。',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: AppType.uiCaption,
+              color: c.foregroundSubtle,
+              height: 1.45,
+            ),
+          ),
+        ],
       ),
     );
   }

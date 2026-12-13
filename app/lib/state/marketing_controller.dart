@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../transport/marketing_client.dart';
 import '../transport/relay_v2.dart' show RelayV2AuthRequired;
+import 'marketing_offline_client.dart';
 
 /// 卡面错误行的呈现分类（UI 据此选文案）。
 enum MarketingClaimError {
@@ -25,22 +26,21 @@ typedef MarketingCaptchaLauncher = Future<MarketingCaptchaProof?> Function(
   MarketingCaptchaConfig config,
 );
 
-/// 首页领取卡状态机（marketing-claim-1，；对抗审查修复批
-/// marketing-claim-review-1 全面加固）。
+/// 首页领取卡状态机（经对抗审查修复批全面加固）。
 ///
-/// 点「领取」=在本机完成官方验证码并提交一次领取（marketing-native-claim-1，
-/// 此前 marketing-reminder-1 的纯提醒形态已被取代）。拉投放与
-/// 领取请求上报的版本串/来源头见 MarketingApiClient。
+/// 点「领取」=在本机完成官方验证码并提交一次领取（此前的纯
+/// 提醒形态已被取代）。拉投放与领取请求上报的版本串/来源头见
+/// MarketingApiClient。
 ///
-/// 拉取调度（审查②/ 修复）：
+/// 拉取调度（经审查修复）：
 /// - 触发点=冷启动一次+卡片挂载 ensurePulled（经 AppStateScope 通知，
 ///   频率高）+下拉/顶栏刷新 force——**失败退避**（30s 起指数翻倍封顶
 ///   10min，成功即重置）挡住通知频率的重试风暴；账号 id 读取 60s 节流
 ///   缓存（每次 AppState 通知不再做两次 Keystore 往返）；账号变更经
 ///   [onAccountChanged] 显式失效缓存立即重拉。
 /// - 每账号每会话成功一次；无后台轮询（电量红线）。
-/// - 拉取失败保旧卡（SWR），但**跨账号的旧卡在拉取前即清**（审查①/
-///   ②M2：B 会话不得展示 A 的投放），且 10 分钟无成功按官方
+/// - 拉取失败保旧卡（SWR），但**跨账号的旧卡在拉取前即清**（B 会话不得
+///   展示 A 的投放），且 10 分钟无成功按官方
 ///   marketingTouchController.ts:190-198 语义收卡。
 /// - 关闭的上报为 fire-and-forget（官方同款）——不阻塞结果反馈；
 /// - suppress 按 `accountId:campaignId` 键控（跨账号不串）。
@@ -77,6 +77,16 @@ class MarketingController extends ChangeNotifier {
   final Future<String> Function() appVersionProvider;
   final String Function() platformProvider;
   final Uri Function() originProvider;
+  final bool Function()? enabledProvider;
+
+  /// 网络客户端注入缝（与福利中心同形）：测试注入假客户端；未注入时生产
+  /// 直连官方服务，flutter test 环境则为零网络客户端。
+  final Future<MarketingApiClient> Function(String accountId)? clientBuilder;
+
+  bool get isEnabled => enabledProvider?.call() ?? true;
+
+  /// 总开关关闭纪元：关闭时递增，作废所有在飞拉取/领取回包。
+  int _featureGen = 0;
 
   /// 可注入时钟（退避测试）。
   @visibleForTesting
@@ -90,6 +100,7 @@ class MarketingController extends ChangeNotifier {
     required this.appVersionProvider,
     required this.platformProvider,
     required this.originProvider,
+    this.enabledProvider,
     this.accountLabelProvider,
     this.osNameProvider,
     this.osVersionProvider,
@@ -97,6 +108,7 @@ class MarketingController extends ChangeNotifier {
     this.onClaimed,
     this.onDismissed,
     this.onUndoDismissed,
+    this.clientBuilder,
     this.clock = _defaultClock,
   });
 
@@ -162,7 +174,7 @@ class MarketingController extends ChangeNotifier {
   /// 终态失败文案（UI 弹一次性 snackbar 后置回 null；空串=用本地兜底）。
   String? lastTerminalMessage;
 
-  /// 收起态（marketing-claim-collapse-1，用户拍板「我现在不想领想晚点
+  /// 收起态（早前批次，用户拍板「我现在不想领想晚点
   /// 领」）：键=账号+投放（见 [_key]）——**campaign 级延期语义**：同投放
   /// 跨 force 拉取/中间换投放后再投同 campaign 均保持收起（同一活动不
   /// 反复打扰）；换账号（键含账号）或重启回展开；会话级视图态不落盘
@@ -178,7 +190,7 @@ class MarketingController extends ChangeNotifier {
   }
 
   /// 收起[expected]这张卡（仅视图态；claiming 中禁用——与 UI 禁用同
-  /// 口径；identical 校验防陈旧点击打到换卡后的新投放，审查②）。
+  /// 口径；identical 校验防陈旧点击打到换卡后的新投放，审查发现）。
   void collapse(MarketingCard expected) {
     final current = card;
     if (current == null || claiming || !identical(current, expected)) return;
@@ -221,31 +233,76 @@ class MarketingController extends ChangeNotifier {
     return 'unknown';
   }
 
-  // 账号缓存（审查②：避免每次 AppState 通知两次 Keystore 读）。
+  // 账号缓存（审查发现：避免每次 AppState 通知两次 Keystore 读）。
   String? _cachedAccountId;
   bool _cachedAccountValid = false;
   DateTime _accountReadAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<void>? _inFlight;
+  int? _inFlightGen;
   bool _pendingForce = false;
 
   /// 拉取入口（并发合并；在飞期间到达的 force 记待办，完成后重跑——
-  /// 审查②：force 不被普通在飞吸收）。
+  /// 审查发现：force 不被普通在飞吸收；关闭再开切换代数时不复用旧代挂起任务）。
   Future<void> pull({bool force = false}) {
+    if (!isEnabled) {
+      _pendingForce = false;
+      return Future<void>.value();
+    }
     final running = _inFlight;
-    if (running != null) {
+    if (running != null && _inFlightGen == _featureGen) {
       if (force) _pendingForce = true;
       return running;
     }
-    final task = _pull(force: force).whenComplete(() {
-      _inFlight = null;
-      if (_pendingForce) {
-        _pendingForce = false;
-        unawaited(pull(force: true));
+    final gen = _featureGen;
+    late final Future<void> task;
+    task = _pull(force: force, gen: gen).whenComplete(() {
+      if (identical(_inFlight, task)) {
+        _inFlight = null;
+        _inFlightGen = null;
+      }
+      if (gen == _featureGen) {
+        if (_pendingForce && isEnabled) {
+          _pendingForce = false;
+          unawaited(pull(force: true));
+        } else {
+          _pendingForce = false;
+        }
       }
     });
     _inFlight = task;
+    _inFlightGen = gen;
     return task;
+  }
+
+  /// 关闭福利总开关时立刻作废在飞拉取/领取并清空卡片与通知字段。
+  void resetForDisabled() {
+    _featureGen++;
+    _inFlight = null;
+    _inFlightGen = null;
+    _pendingForce = false;
+    card = null;
+    claiming = false;
+    pulling = false;
+    errorKind = null;
+    serverErrorMessage = null;
+    lastClaimedNames = null;
+    lastTerminalMessage = null;
+    _collapsedKey = null;
+    _lastDismissed = null;
+    _pulledAccounts.clear();
+    _nextAttemptAfter = DateTime.fromMillisecondsSinceEpoch(0);
+    _backoff = backoffInitial;
+    notifyListeners();
+  }
+
+  /// 开启福利总开关时清除旧拉取记忆与退避，允许立即重新拉取。
+  void onFeatureEnabled() {
+    _pulledAccounts.clear();
+    _cachedAccountValid = false;
+    _nextAttemptAfter = DateTime.fromMillisecondsSinceEpoch(0);
+    _backoff = backoffInitial;
+    notifyListeners();
   }
 
   /// 卡片挂载时的轻量入口：退避/每账号闸/60s 账号节流内零成本跳过。
@@ -276,12 +333,14 @@ class MarketingController extends ChangeNotifier {
     return _cachedAccountId;
   }
 
-  Future<void> _pull({required bool force}) async {
+  Future<void> _pull({required bool force, required int gen}) async {
+    if (!isEnabled || gen != _featureGen) return;
     if (claiming) return; // claiming 中不拉取。
     final now = clock();
     // 失败退避闸（force 绕过——下拉/顶栏刷新语义）。
     if (!force && now.isBefore(_nextAttemptAfter)) return;
     final accountId = await _resolveAccount(fresh: force);
+    if (!isEnabled || gen != _featureGen) return;
     if (accountId == null || accountId.isEmpty) {
       // 无账号（未登录）——清卡静默。
       if (card != null) {
@@ -290,7 +349,7 @@ class MarketingController extends ChangeNotifier {
       }
       return;
     }
-    // 跨账号陈旧卡：拉取前即清（B 会话不得留 A 的卡——审查①/②M2）。
+    // 跨账号陈旧卡：拉取前即清（B 会话不得留 A 的卡——审查发现）。
     if (card != null && card!.accountId != accountId) {
       card = null;
       errorKind = null;
@@ -304,12 +363,14 @@ class MarketingController extends ChangeNotifier {
     var succeeded = false;
     try {
       client = await _clientFor(accountId);
+      if (!isEnabled || gen != _featureGen) return;
       // marketing-diag-1：拉取起点（账号哈希前 8 位，无 PII）。
       // ignore: avoid_print
       print(
         '[marketing] pull 发起 acc=${accountId.hashCode.toRadixString(16).padLeft(8, '0')}',
       );
       final snapshot = await client.touch();
+      if (!isEnabled || gen != _featureGen) return;
       succeeded = true;
       // ignore: avoid_print
       print(
@@ -365,38 +426,46 @@ class MarketingController extends ChangeNotifier {
       print('[marketing] pull 失败=$e');
     } catch (e) {
       // 未知异常同静默——首页永不因营销卡抛错（含 provider 抛错，
-      // 审查②：不得让 pulling 卡死或异常裸奔）。
+      // 审查发现：不得让 pulling 卡死或异常裸奔）。
       // ignore: avoid_print
       print('[marketing] pull 未知异常=$e');
     } finally {
       client?.close();
-      pulling = false;
-      if (succeeded) {
-        _backoff = backoffInitial;
-        _lastSuccessAt = now;
+      if (!isEnabled || gen != _featureGen) {
+        if (!isEnabled) {
+          pulling = false;
+          notifyListeners();
+        }
       } else {
-        // 失败退避：30s 起指数翻倍封顶 10min（成功重置）。
-        _nextAttemptAfter = now.add(_backoff);
-        _backoff = Duration(
-          milliseconds: (_backoff.inMilliseconds * 2).clamp(
-            0,
-            backoffMax.inMilliseconds,
-          ),
-        );
-        // 官方 10min 无成功收卡语义（审查②）。
-        if (card != null &&
-            _lastSuccessAt.millisecondsSinceEpoch > 0 &&
-            now.difference(_lastSuccessAt) > staleCardTtl) {
-          card = null;
-          errorKind = null;
-          serverErrorMessage = null;
+        pulling = false;
+        if (succeeded) {
+          _backoff = backoffInitial;
+          _lastSuccessAt = now;
+          notifyListeners();
+        } else {
+          // 失败退避：30s 起指数翻倍封顶 10min（成功重置）。
+          _nextAttemptAfter = now.add(_backoff);
+          _backoff = Duration(
+            milliseconds: (_backoff.inMilliseconds * 2).clamp(
+              0,
+              backoffMax.inMilliseconds,
+            ),
+          );
+          // 官方 10min 无成功收卡语义（审查发现）。
+          if (card != null &&
+              _lastSuccessAt.millisecondsSinceEpoch > 0 &&
+              now.difference(_lastSuccessAt) > staleCardTtl) {
+            card = null;
+            errorKind = null;
+            serverErrorMessage = null;
+          }
+          notifyListeners();
         }
       }
-      notifyListeners();
     }
   }
 
-  /// claim 账号读取超时（审查①；测试可注入缩短）。
+  /// claim 账号读取超时（审查发现；测试可注入缩短）。
   @visibleForTesting
   Duration claimAccountReadTimeout = const Duration(seconds: 8);
 
@@ -412,15 +481,17 @@ class MarketingController extends ChangeNotifier {
   }
 
   /// 验证前后各做一次真实账号核对；任何 await 都可能跨账号切换。
-  Future<bool> _claimAccountMatches(MarketingCard current) async {
+  Future<bool> _claimAccountMatches(MarketingCard current, int gen) async {
     final String? accountId;
     try {
       accountId = await _resolveAccount(fresh: true)
           .timeout(claimAccountReadTimeout);
     } on TimeoutException {
+      if (!isEnabled || gen != _featureGen) return false;
       _abortClaim(current);
       return false;
     }
+    if (!isEnabled || gen != _featureGen) return false;
     if (accountId == null || accountId != current.accountId) {
       _abortClaim(current);
       return false;
@@ -438,6 +509,8 @@ class MarketingController extends ChangeNotifier {
     MarketingCard? expected,
     MarketingCaptchaLauncher? captchaLauncher,
   }) async {
+    if (!isEnabled) return;
+    final gen = _featureGen;
     final current = card;
     if (current == null || claiming) return;
     if (expected != null && !identical(current, expected)) return;
@@ -451,7 +524,8 @@ class MarketingController extends ChangeNotifier {
     errorKind = null;
     serverErrorMessage = null;
     notifyListeners();
-    if (!await _claimAccountMatches(current)) return;
+    if (!await _claimAccountMatches(current, gen)) return;
+    if (!isEnabled || gen != _featureGen) return;
     if (captchaLauncher == null) {
       errorKind = MarketingClaimError.verification;
       claiming = false;
@@ -463,7 +537,9 @@ class MarketingController extends ChangeNotifier {
     var stage = 'config';
     try {
       client = await _clientFor(current.accountId);
+      if (!isEnabled || gen != _featureGen) return;
       final config = await client.captchaConfig();
+      if (!isEnabled || gen != _featureGen) return;
       // 真机取证打点（marketing-native-captcha-2）：只记阶段/业务码/长度
       // 与服务端已本地化文案，不记 proof/令牌。
       // ignore: avoid_print
@@ -473,15 +549,18 @@ class MarketingController extends ChangeNotifier {
       final proof = await captchaLauncher(
         config,
       ).timeout(claimVerificationTimeout);
+      if (!isEnabled || gen != _featureGen) return;
       // 用户主动取消不是错误，也不能发 claim。
       if (proof == null || proof.verifyParam.trim().isEmpty) {
         // ignore: avoid_print
         print('[marketing] claim 验证取消/无 proof——不提交');
         return;
       }
-      // 验证结束后重新核对卡与账号，防止长 await 期间上下文变化。
+      // 验证结束后重新核对卡、总开关与账号，防止长 await 期间上下文变化或停用。
+      if (!isEnabled || gen != _featureGen) return;
       if (!identical(card, current)) return;
-      if (!await _claimAccountMatches(current)) return;
+      if (!await _claimAccountMatches(current, gen)) return;
+      if (!isEnabled || gen != _featureGen) return;
       submitted = true;
       stage = 'submit';
       final result = await client.claim(
@@ -489,6 +568,7 @@ class MarketingController extends ChangeNotifier {
         captchaVerifyParam: proof.verifyParam,
         captchaRegion: proof.region,
       );
+      if (!isEnabled || gen != _featureGen) return;
       // ignore: avoid_print
       print(
         '[marketing] claim 返回 success=${result.success} '
@@ -512,11 +592,13 @@ class MarketingController extends ChangeNotifier {
         notifyListeners();
       }
     } on TimeoutException {
+      if (!isEnabled || gen != _featureGen) return;
       // ignore: avoid_print
       print('[marketing] claim 阶段=$stage 超时');
       errorKind = MarketingClaimError.verification;
       notifyListeners();
     } on MarketingCaptchaRejected catch (e) {
+      if (!isEnabled || gen != _featureGen) return;
       // ignore: avoid_print
       print(
         '[marketing] claim 验证被拒 http=${e.httpStatus} '
@@ -526,6 +608,7 @@ class MarketingController extends ChangeNotifier {
       serverErrorMessage = e.message;
       notifyListeners();
     } on MarketingClaimRejected catch (e) {
+      if (!isEnabled || gen != _featureGen) return;
       // 服务端明确拒绝（已读业务信封）：终态码收卡，其余卡面可重试——
       // 与 2xx 信封内的 code 分支同口径，不误报「结果未知」。
       // ignore: avoid_print
@@ -542,9 +625,11 @@ class MarketingController extends ChangeNotifier {
         notifyListeners();
       }
     } on RelayV2AuthRequired {
+      if (!isEnabled || gen != _featureGen) return;
       errorKind = MarketingClaimError.authRequired;
       notifyListeners();
     } on MarketingUnavailable catch (e) {
+      if (!isEnabled || gen != _featureGen) return;
       // ignore: avoid_print
       print('[marketing] claim 不可用 submitted=$submitted 阶段=$stage $e');
       // 配置/验证阶段尚未提交，不得误报「领取结果未知」。
@@ -553,6 +638,7 @@ class MarketingController extends ChangeNotifier {
           : MarketingClaimError.verification;
       notifyListeners();
     } catch (e) {
+      if (!isEnabled || gen != _featureGen) return;
       // ignore: avoid_print
       print('[marketing] claim 未知异常 submitted=$submitted 阶段=$stage $e');
       errorKind = submitted
@@ -561,18 +647,21 @@ class MarketingController extends ChangeNotifier {
       notifyListeners();
     } finally {
       client?.close();
-      claiming = false;
-      notifyListeners();
+      if (gen == _featureGen) {
+        claiming = false;
+        notifyListeners();
+      }
     }
   }
 
-  /// 最近一次 dismiss 的快照（撤销用——审查①M2：X 误触不可逆代价）。
+  /// 最近一次 dismiss 的快照（撤销用——审查发现：X 误触不可逆代价）。
   MarketingCard? _lastDismissed;
 
   /// 用户主动关闭卡片。
   Future<void> dismiss(MarketingCard expected) async {
+    if (!isEnabled) return;
     final current = card;
-    // identical 校验防陈旧点击 suppress/上报错投放（审查②）。
+    // identical 校验防陈旧点击 suppress/上报错投放（审查发现）。
     if (current == null || claiming || !identical(current, expected)) return;
     _suppressed.add(_key(current.accountId, current.delivery.campaignId));
     _lastDismissed = current;
@@ -588,6 +677,7 @@ class MarketingController extends ChangeNotifier {
   /// cancel 上报已发出、不补发 confirm——分析数据容忍单向误差（决策记录
   /// 留痕）；若期间已换账号/出新卡则不恢复（只解除抑制，等下次拉取）。
   void undoDismiss() {
+    if (!isEnabled) return;
     final last = _lastDismissed;
     if (last == null) return;
     _lastDismissed = null;
@@ -623,9 +713,9 @@ class MarketingController extends ChangeNotifier {
     markClaimedExternally(accountId, campaignId);
   }
 
-  /// 收卡收尾：suppress+清卡（仅当在展卡仍是当初点击的那张——审查②M3：
-  /// 在途拉取换出的新卡不得被吞）；上报 fire-and-forget（审查④高3：
-  /// 官方同款，不阻塞结果反馈）。
+  /// 收卡收尾：suppress+清卡（仅当在展卡仍是当初点击的那张：在途拉取
+  /// 换出的新卡不得被吞）；上报 fire-and-forget（官方同款，不阻塞结果
+  /// 反馈）。
   void _finish(MarketingCard current, {required bool reportConfirm}) {
     _suppressed.add(_key(current.accountId, current.delivery.campaignId));
     if (identical(card, current)) {
@@ -642,8 +732,13 @@ class MarketingController extends ChangeNotifier {
   }
 
   Future<void> _report(MarketingCard current, {required bool confirm}) async {
+    if (!isEnabled) return;
     try {
       final client = await _clientFor(current.accountId);
+      if (!isEnabled) {
+        client.close();
+        return;
+      }
       try {
         await client.reportAction(
           current.delivery.campaignId,
@@ -658,9 +753,16 @@ class MarketingController extends ChangeNotifier {
   }
 
   Future<MarketingApiClient> _clientFor(String accountId) async {
+    final custom = clientBuilder;
+    if (custom != null) return custom(accountId);
+    // 测试环境默认传输只放行回环地址：测试不得带测试凭据访问官方服务。
+    final origin = originProvider();
+    if (!directOriginAllowedByDefault(origin)) {
+      return OfflineMarketingApiClient();
+    }
     final osName = osNameProvider?.call() ?? 'unknown';
     return MarketingApiClient(
-      origin: originProvider(),
+      origin: origin,
       jwtProvider: () => jwtProvider(accountId),
       deviceMid: await deviceMidProvider(),
       locale: _normalizeLocale(localeProvider()),
@@ -677,11 +779,11 @@ class MarketingController extends ChangeNotifier {
   /// 官方 SUPPORTED_LOCALES 含 ja/ru/ko，本应用只有中英两档——
   /// 非英文一律报中文（服务端按此返回已翻译文案）。localeProvider 生产
   /// 接 L10n.resolvedLocale（仅 en-US/zh-CN 两值）；若未来接入原始系统
-  /// locale 须先收窄此归一（审查③低-2 留痕）。
+  /// locale 须先收窄此归一（审查发现 留痕）。
   static String _normalizeLocale(String raw) =>
       raw.toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN';
 
-  /// 键去歧义（collapse-1 审查②）：accountId/campaignId 均为服务端
+  /// 键去歧义（早前批次 审查发现）：accountId/campaignId 均为服务端
   /// 可控任意串，`:` 拼接可造歧义键（u + a:b ≡ u:a + b）——长度前缀
   /// 编码无歧义；suppress 与收起共用本函数同步受益。
   static String _key(String accountId, String campaignId) =>

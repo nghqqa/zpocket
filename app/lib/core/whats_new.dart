@@ -20,14 +20,19 @@ class WhatsNewHighlight {
     required this.description,
     this.lightImageAsset,
     this.darkImageAsset,
+    this.imageAspectRatio,
   });
 
-  /// 图标语义键（'usage' | 'workflow' | 'vision' | 'order' | 'settings' | 'window'）。
+  /// 图标语义键（'usage' | 'workflow' | 'vision' | 'order' | 'settings' | 'window'
+  /// | 'ios' | 'diff' | 'agents' | 'rewind' | 'fix' 等，见更新说明弹层的映射表）。
   final String iconName;
   final String title;
   final String description;
   final String? lightImageAsset;
   final String? darkImageAsset;
+
+  /// 配图卡的宽高比（750 宽素材为 width / height），避免短图被限高容器撑出空带。
+  final double? imageAspectRatio;
 
   bool get hasScreenshot =>
       (lightImageAsset != null && lightImageAsset!.isNotEmpty) ||

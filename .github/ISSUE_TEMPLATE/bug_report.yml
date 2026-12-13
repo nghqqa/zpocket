@@ -15,14 +15,14 @@ body:
       label: App version
       description: |
         Settings → About ZCode Pocket → version line (includes a commit id)
-        Note: the iOS port is in development, unreleased, and experimental — please do not file iOS issues for now.
+        Note: iOS is an experimental sideloaded build — iOS issues are welcome; please also include your iOS version, device model, and the signing tool you used (Sideloadly, AltStore, …).
     validations:
       required: true
   - type: input
     id: device
     attributes:
       label: Device and OS
-      description: e.g. Pixel 8 / Android 14, or a foldable model
+      description: e.g. Pixel 8 / Android 14, or a foldable model; on iOS, e.g. iPhone 13 / iOS 17 plus the signing tool
     validations:
       required: true
   - type: input

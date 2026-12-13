@@ -5,14 +5,15 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 
-/// 官方营销投放图取回（marketing-claim-1；对抗审查修复批
-/// marketing-claim-review-1 安全加固）。
+import 'test_network_policy.dart';
+
+/// 官方营销投放图取回（经对抗审查修复批安全加固）。
 ///
 /// 官方投放图资产自带 sha256（marketingAssetSchema：src+sha256），
 /// 桌面端下载后按哈希校验——本工具同款：取字节→校验→落缓存→返回。
 /// 任何失败一律返回 null：领取卡是增益面，退纯文字态即可，绝不抛错。
 ///
-/// 安全边界（审查③高-2/中-1/中-2/中-3）：
+/// 安全边界（审查发现）：
 /// - **重定向逐跳校验**：不自动跟随（Dart 会跟随 https→http 降级），
 ///   手动循环 ≤3 跳且每一跳必须仍为 https，否则放弃；
 /// - **缓存键净化**：服务端 campaign_id 是无字符集约束的任意串——
@@ -123,7 +124,10 @@ class RemoteBannerImage {
   Future<Uint8List?> _download(Uri src) async {
     var target = src;
     for (var hop = 0; hop <= maxRedirects; hop++) {
-      if (!urlPolicy(target)) return null;
+      // 测试环境默认传输只放行回环地址；生产环境恒放行，判定仍在 urlPolicy。
+      if (!urlPolicy(target) || !directOriginAllowedByDefault(target)) {
+        return null;
+      }
       final io.HttpClientRequest? req;
       try {
         req = await _client.getUrl(target);

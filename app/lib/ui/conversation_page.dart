@@ -7,6 +7,9 @@ import 'package:image_picker/image_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide Text;
 
+import '../core/attachment_preview.dart';
+import '../core/coding_plan_credits.dart';
+import '../core/submission.dart';
 import '../core/localized_text.dart';
 import '../core/l10n.dart';
 
@@ -15,7 +18,10 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../core/theme.dart';
 import '../core/payload_guard.dart';
+import '../core/plan_scope.dart';
 import '../core/retry_backoff.dart';
+import '../core/usage_timezone.dart' show codingPlanScope;
+import '../platform/capabilities.dart';
 import '../state/app_state.dart';
 import '../state/app_state_scope.dart';
 import '../state/git_branch_service.dart';
@@ -26,11 +32,14 @@ import '../state/task_list.dart';
 import '../transport/project_tree.dart';
 import 'app_widgets.dart';
 import 'anchored_chat_list.dart';
+import 'artifact_pdf_page.dart';
 import 'branch_sheet.dart';
 import 'context_composition_page.dart';
 import 'brand_logo.dart';
+import 'assistant_pdf_preview_cards.dart';
 import 'attachments_compose.dart';
 import 'attachment_annotate_page.dart';
+import 'file_preview.dart';
 import 'file_save.dart';
 import 'quick_prompts_sheet.dart';
 import 'workspace_browser_sheet.dart';
@@ -39,7 +48,9 @@ import 'voice_input_sheet.dart';
 import '../state/cache_policy.dart';
 import '../state/draft_store.dart';
 import '../transport/channel_client.dart';
+import '../transport/companion_client.dart' show BridgeSession;
 import '../transport/conversation.dart';
+import '../core/conversation_status_projection.dart';
 
 import 'dart:io' show File;
 import 'dart:typed_data';
@@ -57,7 +68,8 @@ import 'conversation_queue_strip.dart';
 import 'conversation_search.dart';
 import 'conversation_view_store.dart';
 import 'workflow_runs_page.dart';
-import 'goal_panel.dart';
+import 'conversation_status_capsules.dart';
+import 'background_bash_output_page.dart';
 import 'interaction_banner.dart';
 import 'subagent_list_sheet.dart';
 import 'motion.dart';
@@ -188,6 +200,11 @@ class ConversationPage extends StatefulWidget {
   @visibleForTesting
   static int debugDeepLinkScheduleCount = 0;
 
+  /// 额度新鲜/失败退避判据的时钟缝（测试要量「退避到点后重拉」，得拨快
+  /// now；生产恒 DateTime.now，不改变判据本身）。
+  @visibleForTesting
+  static DateTime Function()? debugEntitlementNow;
+
   /// waitForWorkspace 等待时限（测试缝，/debugFabHintForce 同款
   /// static 形态）：生产 75s；测试可缩短驱动超时分支。
   static Duration waitForWorkspaceTimeout = const Duration(seconds: 75);
@@ -300,6 +317,7 @@ class _ConversationPageState extends State<ConversationPage> {
   /// 待发送附件（阶段 3 第三段）：草稿态停留 waitingSession，发送时统一
   /// 上传（官方 SessionPane.tsx:3520+ 兜底路径的手机端适配）。
   final List<PendingAttachment> _pendingAtts = [];
+  List<PendingAttachment> _submittedAttachments = const [];
   bool _attPumpRunning = false;
   int _attLastValidationVersion = -1;
   final _inputFocusNode = FocusNode();
@@ -508,6 +526,127 @@ class _ConversationPageState extends State<ConversationPage> {
   Map<int, bool> get _fileCardOpen => _viewStore.fileCardOpen;
   Map<int, List<Map<String, dynamic>>> get _fileCardItems =>
       _viewStore.fileCardItems;
+  Map<int, String> get _fileCardFingerprints =>
+      _viewStore.fileCardFingerprints;
+
+  /// 编辑重发/文件回退在途互斥锁，防连点或二次重入与 rewind 竞态。
+  bool _editingUserRow = false;
+
+  /// 实时会话状态通知源与当前打开的审查弹层路由，供弹层跟随 [_sub]
+  /// 重订阅切换并在嵌入式宿主 dispose 时自动收尾。
+  final ValueNotifier<ConversationState?> _liveStateNotifier =
+      ValueNotifier<ConversationState?>(null);
+  ModalRoute<dynamic>? _latestFileSheetRoute;
+
+  /// 打开「最新一轮文件改动」审查弹层——直接复用既有 [FileSummaryCard]
+  /// 与 [_fileCardItems]/[_fileCardFingerprints]，经 [_liveStateNotifier] 跟随
+  /// 最新订阅状态实时响应回滚/新轮更新，外部稳定持有 `sheetOpen` 避免折叠屏展开
+  /// 或旋转时误收起，且绝不触碰消息列表滚动位置。
+  /// 「最新一轮文件改动」入口条与弹层共用的数据源规则：实时态未就绪且
+  /// 无行时（订阅已挂、首帧快照未到）页面展示的是缓存预渲，入口条与弹层
+  /// 跟随同一份，否则进页到快照到达之间入口条闪没、弹层落空态。
+  ConversationState? _latestFileChangesSource(ConversationState? live) {
+    if (live != null && (live.ready || live.rows.isNotEmpty)) return live;
+    return _cachePreview ?? live;
+  }
+
+  Future<void> _openLatestFileChangesSheet(ConversationState state) async {
+    final sessionId = _sessionId;
+    if (sessionId == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _liveStateNotifier.value = _sub?.state ?? state;
+    final sheetOpen = <int, bool>{};
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (sheetContext) {
+          _latestFileSheetRoute = ModalRoute.of(sheetContext);
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.65,
+              ),
+              child: ValueListenableBuilder<ConversationState?>(
+                valueListenable: _liveStateNotifier,
+                builder: (_, liveState, _) {
+                  // 订阅态与缓存预渲一并监听：快照落地（转就绪）即从缓存
+                  // 预渲切到实时态；数据源在每次重建时重算。
+                  return ListenableBuilder(
+                    listenable: Listenable.merge([
+                      if (liveState != null) liveState,
+                      if (_cachePreview != null) _cachePreview!,
+                    ]),
+                    builder: (liveContext, _) {
+                      final effectiveState =
+                          _latestFileChangesSource(liveState) ?? state;
+                      final latest = resolveLatestFileChanges(
+                        effectiveState.latestFileChanges,
+                      );
+                      return SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
+                              child: Text(
+                                '最新一轮文件改动',
+                                style: TextStyle(
+                                  fontSize: AppType.uiBase,
+                                  fontWeight: FontWeight.w600,
+                                  color: liveContext.colors.foreground,
+                                ),
+                              ),
+                            ),
+                            if (latest == null)
+                              Padding(
+                                key: const ValueKey(
+                                  'latest-file-changes-sheet-empty',
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 16,
+                                ),
+                                child: Text(
+                                  '当前暂无最新文件改动',
+                                  style: TextStyle(
+                                    fontSize: AppType.uiCaption,
+                                    color: liveContext.colors.foregroundSubtle,
+                                  ),
+                                ),
+                              )
+                            else
+                              FileSummaryCard(
+                                sessionId: sessionId,
+                                header: latest.header,
+                                fileChanges: latest.fileChanges,
+                                openByCard: sheetOpen,
+                                itemsByCard: _fileCardItems,
+                                fingerprintsByCard: _fileCardFingerprints,
+                                logEpoch: effectiveState.logEpoch,
+                                openSession: _openConversationSession,
+                                initiallyOpen: true,
+                                scrollIntoViewOnOpen: false,
+                                collapsible: false,
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          );
+        },
+      );
+    } finally {
+      _latestFileSheetRoute = null;
+    }
+  }
 
   /// 回合快捷菜单：当前轮折叠覆盖与定位（长按 FAB 打开）。
   Map<int, bool> get _liveCollapsedByRow => _viewStore.liveCollapsedByRow;
@@ -549,12 +688,35 @@ class _ConversationPageState extends State<ConversationPage> {
   Timer? _fileDebounce;
   List<dynamic> _slashCommands = const []; // SlashCommand 列表（prepareWorkspace）
 
-  /// 用量详情卡（状态点开关）：entitlement/重置机会拉取缓存。
+  /// 用量详情卡（状态环／上下文胶囊开关）：entitlement/重置机会拉取缓存。
   bool _usageCardOpen = false;
   Map<String, dynamic>? _entCache;
-  // 验收#2：缓存所属套餐档——档位切换后旧快照不得复用。
-  String? _entCachePlanKind;
+  /// 加油包只读缓存与灰度：查询失败／旧桌面不支持均为 null，不出横幅。
+  Map<String, dynamic>? _creditsCache;
+  bool _creditsRollout = false;
+  int _creditsGen = 0;
+  // 验收#2：缓存所属套餐（provider id＝家族＋档位）——切了套餐旧
+  // 快照不得复用。
+  String? _entCacheProviderId;
+
+  /// 请求代际：切模型时两次拉取并发，慢的旧套餐响应不得盖掉新的。
+  int _entRequestGen = 0;
+
+  /// 在途请求查的套餐：切套餐时据此判断在途的那份已过期，立即按新套餐
+  /// 再发一次（不等旧响应——弱网下它可能要 30 秒）。
+  String? _entLoadingProviderId;
+
+  /// 上一次请求是按哪个套餐发的：上次失败且无缓存时也要能发现套餐已变
+  /// ——只比缓存/在途两份快照会漏，要干等失败退避。
+  String? _entLastAttemptProviderId;
   DateTime? _entLoadedAt;
+
+  /// 派生 provider（闲时/高速卡）最终按哪一档查到了数据：档位从 id 认
+  /// 不出、家族认得出，回 not_configured 就换下一档重查——记住实际档位，
+  /// 下一次 build 的 _entProviderId 与快照归属才会一致。
+  /// 键是派生 provider id（换模型即自然失效）。
+  String? _entDerivedPlanKind;
+  String? _entDerivedProviderKey;
 
   /// 退避（2026-10-19 审查）：失败后 1→2→4→5min 指数退避，替代
   /// "失败即复位"（最坏每通知一次）。stale 判据与在途守卫结构不动。
@@ -570,17 +732,8 @@ class _ConversationPageState extends State<ConversationPage> {
   bool _entLoading = false;
   Map<String, dynamic>? _resetStatusCache;
 
-  /// 重置机会加载态（防重入）与请求代际：切档/核销后，旧代际在飞
-  /// 响应按代际号丢弃，不得落到新档的卡片上。
-  bool _resetLoading = false;
-  int _resetGen = 0;
-
-  /// 核销 busy 锁：确认后 RPC 在飞最长 30s，期间重复点击不得二次核销。
-  bool _resetBusy = false;
-
-  /// 申领机会（requestCodingPlanResetOpportunity）10 分钟节流时间戳；
-  /// 成功后才置位——瞬时失败不吃掉节流窗（服务端另有 next_try_at 兜底）。
-  DateTime? _resetOpportunityAskedAt;
+  /// 核销请求在飞（见 _useReset 的在飞互斥）。
+  bool _resetUseInFlight = false;
 
   /// 构成明细缓存（sessionId → 最近一份非空 breakdown）：官方协议
   /// conflation 值未变不下发——用户拍板「一直展示」，缺发时用上次数据。
@@ -1142,7 +1295,8 @@ class _ConversationPageState extends State<ConversationPage> {
     }
     if (_draftRevision == submittedRevision &&
         _draftTextSnapshot.trim().isEmpty &&
-        (_unsentDraft?.trim().isEmpty ?? true)) {
+        (_unsentDraft?.trim().isEmpty ?? true) &&
+        _pendingAtts.isEmpty) {
       await store.delete(identity, expectedRevision: submittedRevision);
     } else {
       await _saveDraft();
@@ -1166,7 +1320,31 @@ class _ConversationPageState extends State<ConversationPage> {
     // 批3：切电脑后本页属旧电脑——app 通知同样驱动自动退出（旧实现
     // 只在会话流通知里检查；切电脑时旧订阅可能已静默=页面不退出）。
     _maybeExitForDeviceSwitch();
+    // 工作区等待失败后的自愈（app 通知驱动）：目标工作区就绪即自动续订。
+    _maybeResumeAfterWorkspaceReady();
   }
+
+  /// 工作区等待失败（如桌面以「目标工作区不在当前桌面窗口中」拒绝打开）
+  /// 后，后台 30s 慢档重驱动成功、或用户按提示在电脑上点开该工作区时，
+  /// 工作区层会清掉 workspaceError 并落位目标桥——此刻自动续订，不停在
+  /// 错误态等用户手点重试（一次性：触发前先复位标记，防与重试钮并发）。
+  void _maybeResumeAfterWorkspaceReady() {
+    if (!_workspaceWaitFailed || !mounted) return;
+    final key = widget.waitForWorkspace;
+    final app = _appRef;
+    if (key == null || key.isEmpty || app == null) return;
+    if (app.workspaceError != null ||
+        app.bridge == null ||
+        workspaceKeyOf(app.activeWorkspace ?? const {}) != key) {
+      return;
+    }
+    _workspaceWaitFailed = false;
+    _error = null;
+    _syncError = null;
+    unawaited(_subscribe(widget.sessionId!));
+  }
+
+  bool _workspaceWaitFailed = false;
 
   /// 断网消息排队（6.6②）：app 状态变化（桥恢复/断连）驱动队列刷新与
   /// 自动发出；首挂即读一次（重启后队列在场且已连接则直接补发）。
@@ -1217,6 +1395,16 @@ class _ConversationPageState extends State<ConversationPage> {
     _searchChangeDebounce?.cancel();
     _sub?.state.removeListener(_onStateChanged);
     _listenedState?.removeListener(_onStateChanged);
+    final sheetRoute = _latestFileSheetRoute;
+    _latestFileSheetRoute = null;
+    if (sheetRoute != null && sheetRoute.isActive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (sheetRoute.isActive) {
+          sheetRoute.navigator?.removeRoute(sheetRoute);
+        }
+      });
+    }
+    _liveStateNotifier.dispose();
     super.dispose();
   }
 
@@ -1309,8 +1497,11 @@ class _ConversationPageState extends State<ConversationPage> {
             workspaceKeyOf(app.activeWorkspace ?? const {}) != waitKey ||
             app.bridge == null) {
           if (!mounted) return;
-          if (app.workspaceError != null) {
-            throw StateError('工作区切换未完成，请稍后重试');
+          final openError = app.workspaceError;
+          if (openError != null) {
+            // 工作区层的人话档直接透出（如「电脑端窗口里没有打开这个
+            // 工作区」——用户知道该去电脑上点开，而不是只会反复重试）。
+            throw StateError(openError);
           }
           if (DateTime.now().isAfter(deadline)) {
             throw TimeoutException('等待工作区就绪超时');
@@ -1336,11 +1527,14 @@ class _ConversationPageState extends State<ConversationPage> {
         // ——用户永远停在「正在载入对话历史…」且没有重试钮）。
         final friendly = e is TimeoutException
             ? tr('打开工作区超时，请稍后重试')
-            : humanizeError(e);
+            : tr(humanizeError(e));
         setState(() {
           _syncError = friendly;
           _error = friendly;
           _waitingWorkspace = false;
+          // 标记「等的是工作区就绪」：此后目标工作区就绪（后台慢档重驱动
+          // 成功/用户在电脑上点开该工作区）由 app 通知驱动自动续订。
+          _workspaceWaitFailed = true;
         });
         return;
       }
@@ -1373,6 +1567,7 @@ class _ConversationPageState extends State<ConversationPage> {
           );
       if (!mounted) return;
       // 订阅成功即清错误专档（旧错误不再经 strip 显形）。
+      _liveStateNotifier.value = sub.state;
       setState(() {
         _sub = sub;
         _syncError = null;
@@ -1425,9 +1620,11 @@ class _ConversationPageState extends State<ConversationPage> {
           ? tr('正在切换电脑或工作区，请稍后重试')
           : raw.contains('no active workspace')
           ? tr('工作区尚未打开，请稍后重试')
+          : raw.contains('no active computer')
+          ? tr('当前没有已连接的电脑，请重新连接后重试')
           : raw.contains('computer stack disposed')
           ? tr('电脑连接已关闭，请重新连接')
-          : '订阅会话失败：$e';
+          : tr('订阅会话失败：$e');
       if (mounted) {
         // 双写：loading 态照旧消费 _error；strip 只
         // 认订阅专档 _syncError——发送/停止失败不再被误标「同步失败」。
@@ -1904,7 +2101,7 @@ class _ConversationPageState extends State<ConversationPage> {
     await showVoiceInputSheet(
       context,
       onSend: (text) {
-        if (!mounted) return;
+        if (!mounted || text.trim().isEmpty) return;
         unawaited(_sendText(text));
       },
     );
@@ -2019,11 +2216,22 @@ class _ConversationPageState extends State<ConversationPage> {
   DateTime? _attUiAt;
 
   /// 串行上传队列（官方并发 2，手机端取串行足够）。幂等：已在跑则返回。
-  Future<void> _pumpAttachmentUploads(String? sessionId) async {
+  /// [providedApp]：发送链路在 `await` 之后调用时由调用方传入 AppState——
+  /// 退页后不得再经已失活的 context 查祖先。
+  Future<void> _pumpAttachmentUploads(
+    String? sessionId, {
+    AppState? providedApp,
+  }) async {
     if (_attPumpRunning) return;
     if (sessionId == null) return; // waitingSession：发送时统一处理
-    final conv = AppStateScope.of(context).conversation;
-    if (conv == null) return;
+    if (!mounted) return;
+    final app = providedApp ?? AppStateScope.of(context);
+    final conv = app.conversation;
+    if (conv == null ||
+        app.bridge == null ||
+        app.phase == LinkPhase.reconnecting) {
+      return;
+    }
     _attPumpRunning = true;
     try {
       while (true) {
@@ -2131,24 +2339,67 @@ class _ConversationPageState extends State<ConversationPage> {
     _pumpAttachmentUploads(_sessionId);
   }
 
-  /// 发送路径：等待全部待发附件就绪。有失败者抛错（发送中断、正文回填、
-  /// 附件留在托盘可重试）——官方 prepareForSend 的 attachment_not_ready
-  /// 门禁同语义。
-  Future<List<Map<String, dynamic>>> _awaitAttachments(
-    String sessionId,
-    List<PendingAttachment> attachments,
-  ) async {
-    if (attachments.isEmpty) return const [];
+  /// 发送前校验待发附件（数量/源文件有效性/失败态/连机态）。
+  /// 草稿态必须在 createSession 之前调用，避免附件非法或断线重连时先在桌面端
+  /// 建出孤儿空任务卡或阻塞在 waitHealthy。
+  void _validateAttachmentsBeforeSend(
+    AppState app,
+    List<PendingAttachment> attachments, {
+    required bool requireSessionUpload,
+  }) {
+    if (attachments.isEmpty) return;
     if (attachments.length > kMaxChatAttachments) {
       throw StateError('附件超过 $kMaxChatAttachments 个，请先移除多余附件');
     }
     final unavailable = attachments.where((a) => a.sourceUnavailable).toList();
     if (unavailable.isNotEmpty) {
       throw StateError(
-        '附件需重新选择：${unavailable.map((a) => a.fileName).join('、')}（请先移除失效附件）',
+        '附件需重新选择：${l10nJoinNames(unavailable.map((a) => a.fileName))}（请先移除失效附件）',
       );
     }
-    _pumpAttachmentUploads(sessionId);
+    final failed = attachments
+        .where((a) => a.error != null && _pendingAtts.contains(a))
+        .toList();
+    if (failed.isNotEmpty) {
+      throw StateError(
+        '附件上传失败：${l10nJoinNames(failed.map((a) => a.fileName))}（在输入框上方点重试）',
+      );
+    }
+    final needsUpload =
+        requireSessionUpload ||
+        attachments.any(
+          (a) => a.error == null && !a.ready && _pendingAtts.contains(a),
+        );
+    if ((needsUpload && app.conversation == null) ||
+        app.bridge == null ||
+        app.phase == LinkPhase.reconnecting) {
+      throw StateError(
+        tr(
+          needsUpload
+              ? '当前未连接电脑，暂无法上传附件'
+              : '当前未连接电脑，暂无法发送附件',
+        ),
+      );
+    }
+  }
+
+  /// 发送路径：等待全部待发附件就绪。有失败者抛错（发送中断、正文回填、
+  /// 附件留在托盘可重试）——官方 prepareForSend 的 attachment_not_ready
+  /// 门禁同语义。[app] 由调用方传入：两个调用点之前都有 `await`，退页后
+  /// 再经 context 取 AppState 会对失活元素查祖先而抛错。
+  Future<List<Map<String, dynamic>>> _awaitAttachments(
+    String sessionId,
+    List<PendingAttachment> attachments,
+    AppState app,
+  ) async {
+    if (attachments.isEmpty) return const [];
+    if (!mounted) throw StateError('附件上传已中断');
+    _validateAttachmentsBeforeSend(
+      app,
+      attachments,
+      requireSessionUpload: false,
+    );
+    _pumpAttachmentUploads(sessionId, providedApp: app);
     final deadline = DateTime.now().add(const Duration(minutes: 5));
     // 等待期按 _pendingAtts 实时成员过滤——旧实现轮询
     // 发送瞬间的快照，用户移除的排队态附件（progress=-1）不再被 pump
@@ -2157,6 +2408,12 @@ class _ConversationPageState extends State<ConversationPage> {
     while (attachments.any(
       (a) => a.error == null && !a.ready && _pendingAtts.contains(a),
     )) {
+      // 退页后 pump 已停摆、断线/重连期 pump 不推进：等到超时只是空转，
+      // 与发送前校验同口径快速失败（附件留在托盘，回连后可重发）。
+      if (!mounted) throw StateError('附件上传已中断');
+      if (app.bridge == null || app.phase == LinkPhase.reconnecting) {
+        throw StateError(tr('当前未连接电脑，暂无法发送附件'));
+      }
       if (DateTime.now().isAfter(deadline)) {
         throw StateError('附件上传超时');
       }
@@ -2166,7 +2423,7 @@ class _ConversationPageState extends State<ConversationPage> {
     final failed = live.where((a) => a.error != null).toList();
     if (failed.isNotEmpty) {
       throw StateError(
-        '附件上传失败：${failed.map((a) => a.fileName).join('、')}（在输入框上方点重试）',
+        '附件上传失败：${l10nJoinNames(failed.map((a) => a.fileName))}（在输入框上方点重试）',
       );
     }
     return [for (final a in live) a.uploaded!];
@@ -2183,6 +2440,32 @@ class _ConversationPageState extends State<ConversationPage> {
   /// ：ack 非 accepted 族（rejected/failed）时
   /// sendCommand 不抛——此前零反馈（用户按了没反应，恰是本批原病征
   /// 的残留形态）。
+  /// 详情卡按钮是破坏性动作的用户确认入口；/compact 命令仍走直接执行。
+  Future<void> _confirmAndSendCompact(AppState app) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('压缩上下文？'),
+        content: const Text(
+          '将把当前对话历史压缩为摘要以释放上下文空间。'
+          '压缩后早期消息的原文不再可用。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('压缩'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _sendCompact(app);
+  }
+
   Future<void> _sendCompact(AppState app) async {
     final sessionId = _sessionId;
     final messenger = ScaffoldMessenger.of(context);
@@ -2210,7 +2493,7 @@ class _ConversationPageState extends State<ConversationPage> {
 
   Future<void> _send() async {
     final text = _input.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty && _pendingAtts.isEmpty) return;
     // 用户拍板（2026-10-23）：点发送即收起输入法——回复期间键盘常驻
     // 挡半屏。发送失败回填草稿后用户点输入框自然再聚焦。
     FocusManager.instance.primaryFocus?.unfocus();
@@ -2294,7 +2577,8 @@ class _ConversationPageState extends State<ConversationPage> {
     final idle =
         _draftRevision == sentRevision &&
         _draftTextSnapshot.trim().isEmpty &&
-        (_unsentDraft?.trim().isEmpty ?? true);
+        (_unsentDraft?.trim().isEmpty ?? true) &&
+        _pendingAtts.isEmpty;
     if (idle && store != null && identity != null) {
       // 按发送前落盘的 revision 删除——期间若有新保存，revision 已变，
       // 存储侧 expectedRevision 不匹配=天然不动用户新内容。
@@ -2480,12 +2764,18 @@ class _ConversationPageState extends State<ConversationPage> {
     bool standaloneCommand = false,
   }) async {
     final app = AppStateScope.of(context);
-    if (text.trim().isEmpty || _sending) return false;
+    final hasText = text.trim().isNotEmpty;
+    final allowAttachmentOnly =
+        !standaloneCommand && fromQueue == null && _pendingAtts.isNotEmpty;
+    if ((!hasText && !allowAttachmentOnly) || _sending) return false;
     // 会话压缩（compact-command-1，用户反馈「手机发起压缩无任何提示」
     // 根因：官方 compact 是专用命令信封，我们此前按纯文本发送=CLI 不
     // 执行。官方 compact 无参数——精确匹配 /compact 走命令通道；其余
     // 带参形态维持文本由 CLI 自行解释。维护命令不进离线队列。
-    if (!standaloneCommand && fromQueue == null && text.trim() == '/compact') {
+    if (!standaloneCommand &&
+        fromQueue == null &&
+        _pendingAtts.isEmpty &&
+        text.trim() == '/compact') {
       // 命令发出后清输入——此前 "/compact" 残留
       // 在输入框（草稿还会存它），再点一次=busy 期双压缩进 FIFO。
       // 语音直发（clearInput=false）路径输入框可能正
@@ -2574,6 +2864,9 @@ class _ConversationPageState extends State<ConversationPage> {
         _suppressDraftSync = false;
       }
     }
+    // 带附件的新建发送必须先建出任务才能上传：此后任一失败/取消路径都会
+    // 留下一个空任务，需向用户明示（页内可重试，离开则留在任务列表）。
+    var createdEmptySessionForAttachments = false;
     try {
       if (standaloneCommand) {
         final sessionId = _sessionId;
@@ -2585,7 +2878,10 @@ class _ConversationPageState extends State<ConversationPage> {
       await _draftRestoreFuture;
       _submittedDraftRevision = _draftRevision;
       await _saveDraft();
-      final submittedAttachments = List<PendingAttachment>.of(_pendingAtts);
+      final submittedAttachments = fromQueue != null
+          ? const <PendingAttachment>[]
+          : List<PendingAttachment>.of(_pendingAtts);
+      _submittedAttachments = submittedAttachments;
       var sessionId = _sessionId;
       if (sessionId == null) {
         // 草稿期挂起选型随首条消息（官方 createSessionRequestedConfig：
@@ -2631,6 +2927,13 @@ class _ConversationPageState extends State<ConversationPage> {
           'followupMode': app.uiPrefs.followupMode,
         };
         final hasAtts = submittedAttachments.isNotEmpty;
+        if (hasAtts) {
+          _validateAttachmentsBeforeSend(
+            app,
+            submittedAttachments,
+            requireSessionUpload: true,
+          );
+        }
         try {
           sessionId = await app.createSession(
             hasAtts ? null : text,
@@ -2639,6 +2942,7 @@ class _ConversationPageState extends State<ConversationPage> {
         } on SessionCreatedSubscriptionError catch (error) {
           sessionId = error.sessionId;
         }
+        if (hasAtts) createdEmptySessionForAttachments = true;
         if (!mounted) {
           // 建会话已提交（config 已随 createSession
           // 消费）——同步清挂起选型，防 _replayQueuedSend 的还原分支把
@@ -2661,7 +2965,14 @@ class _ConversationPageState extends State<ConversationPage> {
           // 草稿附件无法预传（无会话可挂）——官方兜底路径的手机端适配：
           // 空会话先建、上传完成再 sendText。不采用官方"预热会话"（弃置
           // 会残留空任务卡，污染任务列表—— 批决策）。
-          final refs = await _awaitAttachments(sessionId, submittedAttachments);
+          final refs = await _awaitAttachments(
+            sessionId,
+            submittedAttachments,
+            app,
+          );
+          if (text.trim().isEmpty && refs.isEmpty) {
+            throw const SendCancelled();
+          }
           final (heldDisp, heldIds) = await _resolveHeldDisposition();
           final res = await app.sendText(
             sessionId,
@@ -2685,6 +2996,7 @@ class _ConversationPageState extends State<ConversationPage> {
             _clearSubmittedAttachments(submittedAttachments);
           }
           await _finishDraftSubmission();
+          _submittedAttachments = const [];
           return true;
         }
         // 非附件草稿路径 createSession 成功后清理挂起
@@ -2745,7 +3057,11 @@ class _ConversationPageState extends State<ConversationPage> {
         final attRefs = await _awaitAttachments(
           sessionId,
           submittedAttachments,
+          app,
         );
+        if (text.trim().isEmpty && attRefs.isEmpty) {
+          throw const SendCancelled();
+        }
         final (heldDisp, heldIds) = await _resolveHeldDisposition();
         final res = await app.sendText(
           sessionId,
@@ -2798,6 +3114,7 @@ class _ConversationPageState extends State<ConversationPage> {
           _clearSubmittedAttachments(submittedAttachments);
         }
         await _finishDraftSubmission();
+        _submittedAttachments = const [];
         return true;
       }
     } catch (e) {
@@ -2808,12 +3125,20 @@ class _ConversationPageState extends State<ConversationPage> {
       // ——旧实现落通用 catch，红条「发送失败：Bad state: 已取消发送」。
       if (e is SendCancelled) {
         _submittedDraftText = null;
+        _submittedAttachments = const [];
         _draftResultUnknown = false;
         if (mounted) {
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(
             SnackBar(
-              content: Text(tr('已取消发送')),
-              duration: const Duration(seconds: 2),
+              content: Text(
+                createdEmptySessionForAttachments
+                    ? (L10n.resolvedLocale == 'en-US'
+                          ? '${tr('已取消发送')}. ${tr('新任务已创建，可重试或删除')}'
+                          : '${tr('已取消发送')}，${tr('新任务已创建，可重试或删除')}')
+                    : tr('已取消发送'),
+                translate: false,
+              ),
+              duration: const Duration(seconds: 3),
             ),
           );
         }
@@ -2822,21 +3147,24 @@ class _ConversationPageState extends State<ConversationPage> {
           await _retractQueuedDraftPollution();
           return false;
         }
-        // 主动取消：正文回填输入框（等待期有新输入则进暂存，不覆盖）。
-        final hasNewInput =
-            _draftTextSnapshot.isNotEmpty && _draftTextSnapshot != text;
-        if (hasNewInput) {
-          _unsentDraft = _unsentDraft == null
-              ? text
-              : '${_unsentDraft!}\n\n$text';
-        } else {
-          _draftTextSnapshot = text;
-          if (mounted) {
-            _suppressDraftSync = true;
-            try {
-              setState(() => _input.text = text);
-            } finally {
-              _suppressDraftSync = false;
+        // 主动取消：正文回填输入框（等待期有新输入则进暂存，不覆盖）；
+        // 纯附件提交无正文时不得写入空暂存或覆盖等待期新输入。
+        if (text.trim().isNotEmpty) {
+          final hasNewInput =
+              _draftTextSnapshot.isNotEmpty && _draftTextSnapshot != text;
+          if (hasNewInput) {
+            _unsentDraft = _unsentDraft == null
+                ? text
+                : '${_unsentDraft!}\n\n$text';
+          } else {
+            _draftTextSnapshot = text;
+            if (mounted) {
+              _suppressDraftSync = true;
+              try {
+                setState(() => _input.text = text);
+              } finally {
+                _suppressDraftSync = false;
+              }
             }
           }
         }
@@ -2875,12 +3203,17 @@ class _ConversationPageState extends State<ConversationPage> {
         return false;
       }
       _submittedDraftText = null;
+      _submittedAttachments = const [];
       _draftResultUnknown = false;
       // 反馈#5：裸 TimeoutException 怼脸不可读——统一人话（正文
       // 已回填输入框/暂存，草稿可重发）；StateError 剥英文前缀。
       final friendlyError = e is TimeoutException
           ? tr('连接中断，消息未发出，正文已放回输入框')
-          : '发送失败：${humanizeError(e)}';
+          : '${tr('发送失败：')}${tr(humanizeError(e))}';
+      // 带附件的新建发送已先建出任务：失败后空任务仍在，随错误条明示去留。
+      final errorWithHint = createdEmptySessionForAttachments
+          ? '$friendlyError\n${tr('新任务已创建，可重试或删除')}'
+          : friendlyError;
       if (fromQueue != null) {
         // 排队重放失败：条目留在队列（重连再试），不清稿不回填输入框
         //——避免同一条消息在队列与暂存双份。错误横幅照常呈现；队列
@@ -2892,20 +3225,24 @@ class _ConversationPageState extends State<ConversationPage> {
         return false;
       }
       final hasNewInput = _draftTextSnapshot.isNotEmpty;
-      if (hasNewInput) {
-        _unsentDraft = _unsentDraft == null
-            ? text
-            : '${_unsentDraft!}\n\n$text';
-      } else {
-        _draftTextSnapshot = text;
+      final restoreText = text.trim().isNotEmpty;
+      if (restoreText) {
+        if (hasNewInput) {
+          _unsentDraft = _unsentDraft == null
+              ? text
+              : '${_unsentDraft!}\n\n$text';
+        } else {
+          _draftTextSnapshot = text;
+        }
       }
       if (mounted) {
         // 等待期新输入不被原文覆盖；连续失败原文追加暂存，不覆盖旧暂存。
+        // 纯附件发送失败时不得用空串污染暂存条或覆盖等待期新输入。
         _suppressDraftSync = true;
         try {
           setState(() {
-            _error = friendlyError;
-            if (!hasNewInput) _input.text = text;
+            _error = errorWithHint;
+            if (restoreText && !hasNewInput) _input.text = text;
           });
         } finally {
           _suppressDraftSync = false;
@@ -3079,6 +3416,14 @@ class _ConversationPageState extends State<ConversationPage> {
             _suppressDraftSync = false;
           }
         }
+        if (_submittedAttachments.isNotEmpty) {
+          setState(() => _clearSubmittedAttachments(_submittedAttachments));
+          _submittedAttachments = const [];
+        } else if (noNewInput &&
+            _draftRevision == _submittedDraftRevision &&
+            _pendingAtts.isNotEmpty) {
+          setState(() => _pendingAtts.clear());
+        }
         _submittedDraftText = null;
         await _finishDraftSubmission();
         Future<void>.delayed(const Duration(seconds: 6), () {
@@ -3094,6 +3439,7 @@ class _ConversationPageState extends State<ConversationPage> {
         final original = _submittedDraftText;
         setState(() => _draftResultUnknown = false);
         _submittedDraftText = null;
+        _submittedAttachments = const [];
         if (original != null &&
             original.trim().isNotEmpty &&
             _draftTextSnapshot != original) {
@@ -3159,7 +3505,7 @@ class _ConversationPageState extends State<ConversationPage> {
         );
       }
     } catch (e) {
-      if (mounted) setState(() => _error = '停止失败：$e');
+      if (mounted) setState(() => _error = tr('停止失败：$e'));
     }
   }
 
@@ -3571,6 +3917,93 @@ class _ConversationPageState extends State<ConversationPage> {
     );
   }
 
+  Future<void> _openActivityItem(ActivityItemProjection item) async {
+    final sessionId = _sessionId;
+    if (sessionId == null) return;
+    final app = AppStateScope.of(context);
+    switch (item.kind) {
+      case ActivityItemKind.bash:
+        final workId = item.workId;
+        if (workId == null) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => BackgroundBashOutputPage(
+              sessionId: item.childSessionId ?? sessionId,
+              workId: workId,
+              title: item.title,
+              fetch: (sid, id) => app.backgroundBashOutput(sid, id),
+            ),
+          ),
+        );
+        return;
+      case ActivityItemKind.workflow:
+        final runId = item.runId;
+        if (runId == null) return;
+        if (item.toolCallId == null) {
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => WorkflowRunsPage(sessionId: sessionId),
+            ),
+          );
+          return;
+        }
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => WorkflowRunDetailPage(
+              sessionId: sessionId,
+              runId: runId,
+              title: item.title,
+            ),
+          ),
+        );
+        return;
+      case ActivityItemKind.subagent:
+        final childSessionId = item.childSessionId;
+        if (childSessionId == null) return;
+        await _openConversationSession(
+          context,
+          sessionId: childSessionId,
+          title: item.title,
+          readOnly: true,
+        );
+        return;
+    }
+  }
+
+  Future<void> _cancelActivityItem(ActivityItemProjection item) async {
+    if (widget.readOnly) return;
+    final app = AppStateScope.of(context);
+    if (app.phase != LinkPhase.online) {
+      if (mounted) {
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前未连接电脑，操作未执行')),
+        );
+      }
+      return;
+    }
+    final sessionId = _sessionId;
+    if (sessionId == null) return;
+    try {
+      if (item.kind == ActivityItemKind.subagent) {
+        final taskId = item.taskId;
+        final executionId = item.executionId;
+        if (taskId == null || executionId == null) return;
+        await app.stopSubagent(sessionId, taskId, executionId);
+      } else {
+        final workId = item.workId ?? item.runId;
+        if (workId == null) return;
+        await app.cancelBackgroundWork(sessionId, workId);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('操作失败：$e')));
+      }
+    }
+  }
+
   Future<void> _onTaskMenu(String action) async {
     final app = AppStateScope.of(context);
     final sessionId = _sessionId;
@@ -3770,27 +4203,23 @@ class _ConversationPageState extends State<ConversationPage> {
     return (used / max).clamp(0.0, 1.0);
   }
 
-  /// 状态点开关：用量详情卡（桌面绿色圆圈悬停卡的手机等价物——
-  /// 用户 2026-10-17 提议，点击开/再点关）。首次开启拉一次额度快照。
+  /// 状态环与上下文胶囊共用的用量详情卡开关（桌面绿色圆圈悬停卡的
+  /// 手机等价物——用户 2026-10-17 提议，点击开/再点关）。首次开启拉一次额度快照。
   void _toggleUsageCard() {
     setState(() => _usageCardOpen = !_usageCardOpen);
     // 验收#2：卡关期间套餐可能已切换（挂起选中/发送提交），
     // 开卡时档位与缓存不一致即作废旧快照重拉——否则永远吃旧档数据。
     if (_usageCardOpen &&
         _entCache != null &&
-        _entCachePlanKind != _entPlanKind()) {
-      _entCache = null;
-      _resetStatusCache = null;
+        _entCacheProviderId != _entProviderId) {
+      _invalidateEntitlement();
     }
     if (_usageCardOpen && _entCache == null && !_entLoading) {
       _loadEntitlement();
     }
-    // 开卡同步拉重置机会：此前只在「卡开着时切模型」才拉，日常开卡
-    // 可用数恒为 0 → 卡内「重置5小时额度」行永不渲染（上游 v1.0.2 起
-    // 的缺陷，2026-12-02 用户："手机端看不到重置按钮"）。
-    if (_usageCardOpen && _resetStatusCache == null && !_resetLoading) {
-      _loadResetStatus();
-    }
+    // 开卡同时拉重置机会：此前只在「开卡期间切套餐」时才拉，平时开卡
+    // 状态恒为空，「可重置额度」入口从不出现。
+    if (_usageCardOpen) unawaited(_loadResetStatus());
   }
 
   /// 用户反馈：模型/套餐切换后额度卡自动刷新（不等手动关/开）。
@@ -3798,20 +4227,56 @@ class _ConversationPageState extends State<ConversationPage> {
   void _refreshEntitlementForPlanChange() {
     // 验收#2：无论卡开关都作废旧档缓存——卡关时不清会让下次
     // 开卡复用旧档快照（toggleUsageCard 的档位比对是双保险）。
-    _entCache = null;
-    // 重置机会缓存同步作废（含在飞请求）：只清额度不清它，卡关期间
-    // 切档再开卡会吃上一档的机会数。
-    _resetStatusCache = null;
-    _resetGen++;
-    _resetLoading = false;
+    _invalidateEntitlement();
     if (_usageCardOpen) {
       _loadEntitlement();
       _loadResetStatus();
     }
   }
 
+  /// 作废当前额度快照（套餐/归属变化时）。
+  ///
+  /// 连「成功时刻」一起清——只清 _entCache 时 entitlementShouldReload 的
+  /// 「10 分钟内新鲜」判据仍然真（旧套餐的 loadedAt 还在），失败退避根本
+  /// 轮不到，卡片上「稍后自动重试」最长被压 10 分钟。旧套餐的失败计数/
+  /// 尝试时刻同样不该压住新套餐，一并归零。在途的重置机会请求问的是旧
+  /// 套餐，回来时也不上屏（见 [_fetchResetStatus]）。
+  void _invalidateEntitlement() {
+    _entCache = null;
+    _entCacheProviderId = null;
+    _creditsCache = null;
+    _creditsRollout = false;
+    _creditsGen++;
+    _resetStatusCache = null;
+    _entLoadedAt = null;
+    _entFailCount = 0;
+    _entLastAttemptAt = null;
+  }
+
+  Map<String, dynamic> get _resetScope {
+    final scope = _resolveEntPlanScope();
+    return {
+      'preferredProviderId': scope.providerId,
+      'accountAccess': {
+        'type': 'zhipu-account',
+        'accountType': scope.family,
+        'mode': scope.planKind ?? planKindIndividual,
+        'entitled': true,
+      },
+    };
+  }
+
+  /// 与用量页同一个桶（账号 + 套餐来源 + FIVE_HOUR）：两个入口共享核销轨迹。
+  String get _resetLedgerScopeKey => resetScopeKey(
+    _resetScope,
+    accountId: resetAccountId(AppStateScope.of(context).activeProfile),
+  );
+
+  ResetUseLedger get _resetLedger =>
+      ResetUseLedger.of(_resetLedgerScopeKey, 'FIVE_HOUR');
+
   /// 官方 getCodingPlanResetStatus/useCodingPlanReset（coding-plan-reset.ts）。
-  /// idempotencyKey：时间戳+随机段（单次核销幂等）。
+  /// idempotencyKey 见 createResetIdempotencyKey（纯 UUID）。
   Future<Map<String, dynamic>?> _callReset(
     String method,
     Map<String, dynamic> extra,
@@ -3819,79 +4284,70 @@ class _ConversationPageState extends State<ConversationPage> {
     final bridge = AppStateScope.of(context).bridge;
     if (bridge == null) return null;
     final res = await bridge.channels.call(Channels.usageStats, method, [
-      {
-        'preferredProviderId': 'account:${_entFamily()}-${_entPlanKind()}',
-        'accountAccess': {
-          'type': 'zhipu-account',
-          'accountType': _entFamily(),
-          'mode': _entPlanKind(),
-          'entitled': true,
-        },
-        ...extra,
-      },
+      {..._resetScope, ...extra},
     ], timeout: const Duration(seconds: 30));
     return res is Map ? res.cast<String, dynamic>() : null;
   }
 
-  /// 重置机会加载：仅有 bridge 且非加载中时请求。失败静默降级不扰
-  /// 主卡，但 debugPrint 留痕供真机 logcat 定位（三入口统一
-  /// `[usage-reset]` 前缀）。申领机会与查状态并发——申领 15s 超时绝不
-  /// 阻塞状态返回；申领若发放了新机会再补刷一次状态。
+  CodingPlanResetStatus? get _parsedResetStatus => _resetStatusCache == null
+      ? null
+      : CodingPlanResetStatus.parse(_resetStatusCache!);
+
+  /// 拉状态并上屏；失败抛出（调用方决定是否静默）。
+  ///
+  /// 套餐变了之后，旧套餐那次请求才回来的，「可重置额度」机会不得写进
+  /// 新套餐的卡：发起时记下要查的套餐，到达时不一致就只把原始结果交给
+  /// 调用方（核销对账还要用），不上屏。只认套餐变没变，不借额度请求的
+  /// 代际——普通的额度重拉不该把弱网下在途的那次一并丢掉（徽标要等下次
+  /// 开卡才出现）。
+  Future<Map<String, dynamic>?> _fetchResetStatus() async {
+    final providerId = _entProviderId;
+    final s = await _callReset('getCodingPlanResetStatus', const {});
+    if (providerId != _entProviderId) return s;
+    if (mounted) setState(() => _resetStatusCache = s);
+    return s;
+  }
+
   Future<void> _loadResetStatus() async {
-    if (AppStateScope.of(context).bridge == null || _resetLoading) return;
-    final gen = ++_resetGen;
-    setState(() => _resetLoading = true);
-    unawaited(
-      _requestResetOpportunity().then((granted) async {
-        if (!granted || !mounted || gen != _resetGen) return;
-        try {
-          final s = await _callReset('getCodingPlanResetStatus', const {});
-          if (mounted && gen == _resetGen) {
-            setState(() => _resetStatusCache = s);
-          }
-        } catch (e) {
-          debugPrint('[usage-reset] conversation refresh failed: $e');
-        }
-      }),
+    try {
+      await _fetchResetStatus();
+      // 用这份新状态对账上一次结果未明的核销（见 ResetUseLedger）。
+      final parsed = _parsedResetStatus;
+      if (mounted && parsed != null) {
+        _resetLedger.observe(parsed, 'FIVE_HOUR', DateTime.now());
+      }
+    } catch (_) {}
+  }
+
+  /// 入口或确认时本地快照里已无未过期机会（卡片没有周期刷新，入口可能
+  /// 停在旧快照上）：先重拉；最新状态里仍有未过期机会则放行，否则说明
+  /// 已过期——不发必被服务端拒绝的核销。
+  Future<bool> _refreshExpiredReset(ScaffoldMessengerState messenger) async {
+    await _loadResetStatus();
+    if (!mounted) return false;
+    if (usableResetCountIn(_resetStatusCache, 'FIVE_HOUR', DateTime.now()) > 0) {
+      return true;
+    }
+    messenger.showSnackBar(
+      SnackBar(content: Text(tr('重置机会已过期，已更新额度状态'))),
     );
-    try {
-      final s = await _callReset('getCodingPlanResetStatus', const {});
-      if (mounted && gen == _resetGen) setState(() => _resetStatusCache = s);
-    } catch (e) {
-      debugPrint('[usage-reset] conversation load failed: $e');
-    } finally {
-      if (mounted && gen == _resetGen) setState(() => _resetLoading = false);
-    }
+    return false;
   }
 
-  /// 申领重置机会（10 分钟节流；成功才吃掉节流窗）。返回是否发放了
-  /// 新机会（granted）——调用方据此补刷状态。任何失败静默返回 false。
-  Future<bool> _requestResetOpportunity() async {
-    final now = DateTime.now();
-    final askedAt = _resetOpportunityAskedAt;
-    if (askedAt != null &&
-        now.difference(askedAt) < const Duration(minutes: 10)) {
-      return false;
-    }
-    try {
-      final res = await _callReset('requestCodingPlanResetOpportunity', {
-        'idempotencyKey': createResetIdempotencyKey(math.Random(), now),
-      });
-      _resetOpportunityAskedAt = DateTime.now();
-      // `_callReset` 已把非 Map 归一为 null——判空即提升类型（`is Map`
-      // 对 `Map<String, dynamic>?` 不做类型提升，反而编译红）。
-      return res != null && res['granted'] == true;
-    } catch (e) {
-      debugPrint('[usage-reset] conversation opportunity failed: $e');
-      return false;
-    }
-  }
-
-  /// 核销一次 5 小时重置（确认后调用；成功后双刷）。busy 锁防重复
-  /// 核销；仅服务端回 `used: true` 才报成功，否则提示失败——此前不
-  /// 校验返回值，核销被拒也报「已重置」。
+  /// 核销一次 5 小时重置（确认后调用；成功后双刷新）。
+  ///
+  /// 幂等键来自 ResetUseLedger（与用量页入口共用）：上一次结果未明（超时/
+  /// 断网）时先对账，已生效就不再发；重试复用上一次的键——核销不可撤回，
+  /// 带新键再发一次会多扣一张机会。
   Future<void> _useReset(String resetType) async {
-    if (_resetBusy) return;
+    // 在飞互斥：核销请求最长 30s 且没有进度反馈，期间入口仍是旧快照——
+    // 再点一次确认就是第二次核销。
+    if (_resetUseInFlight) return;
+    final messenger = ScaffoldMessenger.of(context);
+    if (usableResetCountIn(_resetStatusCache, resetType, DateTime.now()) == 0) {
+      if (!await _refreshExpiredReset(messenger) || !mounted) return;
+    }
+    final openedAt = DateTime.now();
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -3903,89 +4359,367 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('取消'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
+            // 打开 500ms 内的点击视作入口按钮的连点穿透，按取消处理
+            // （官方同款防误触——核销不可撤回）。
+            onPressed: () => Navigator.pop(
+              dialogContext,
+              DateTime.now().difference(openedAt) >= resetConfirmGuardWindow,
+            ),
             child: const Text('重置'),
           ),
         ],
       ),
     );
-    if (ok != true || !mounted || _resetBusy) return;
-    final messenger = ScaffoldMessenger.of(context);
-    setState(() => _resetBusy = true);
+    if (ok != true || !mounted) return;
+    if (_resetUseInFlight) return;
+    // 确认框停留期间到期同理。
+    if (usableResetCountIn(_resetStatusCache, resetType, DateTime.now()) == 0) {
+      if (!await _refreshExpiredReset(messenger)) return;
+    }
+    final ledger = _resetLedger;
+    setState(() => _resetUseInFlight = true);
     try {
-      final res = await _callReset('useCodingPlanReset', {
-        // 官方 createIdempotencyKey 同构（UUIDv4 形态 + 时间戳后缀，
-        // 64 字符上限内）。
-        'idempotencyKey': createResetIdempotencyKey(
-          math.Random(),
-          DateTime.now(),
-        ),
-        'resetType': resetType,
-      });
-      final used = res != null && res['used'] == true;
-      // 30s RPC 窗口内退页——旧无守卫的 setState 抛
-      // dispose 异常被 catch 捕获，误报「重置失败：setState() called
-      // after dispose()」（核销其实已成功）。
+      final admission = await ledger.admit(
+        reconcile: () async {
+          final s = await _fetchResetStatus();
+          return s == null ? null : CodingPlanResetStatus.parse(s);
+        },
+        resetType: resetType,
+      );
       if (!mounted) return;
-      if (!used) {
+      final key = admission.idempotencyKey;
+      if (key == null) {
+        // 被拦下：说明原因（上一次仍在处理 / 已生效 / 已无机会）。
         messenger.showSnackBar(
-          const SnackBar(content: Text('重置失败，请重试')),
+          SnackBar(
+            content: Text(tr(admission.hint!)),
+            duration: const Duration(seconds: 6),
+          ),
         );
         return;
       }
-      messenger.showSnackBar(const SnackBar(content: Text('已重置，额度刷新中')));
-      setState(() {
-        _entCache = null;
-        _resetStatusCache = null;
-        // 作废在飞的重置状态请求（可能是核销前的旧快照）。
-        _resetGen++;
-        _resetLoading = false;
-      });
-      await Future.wait([_loadEntitlement(), _loadResetStatus()]);
-    } catch (e) {
-      messenger.showSnackBar(SnackBar(content: Text('重置失败：$e')));
+      ledger.begin(baselineUsedAt: _parsedResetStatus?.usedAtOf(resetType));
+      var used = false;
+      Object? error;
+      try {
+        final res = await _callReset('useCodingPlanReset', {
+          'idempotencyKey': key,
+          'resetType': resetType,
+        });
+        // 官方 used 只会是 true：其余形状按协议错误处理，不当成功。
+        used = res?['used'] == true;
+      } catch (e) {
+        error = e;
+      }
+      ledger.end();
+      // 成功才了结这一次核销；失败保留幂等键，重试时服务端按键去重。
+      if (used) ledger.complete();
+      if (!mounted) return;
+      // 失败先对账：读到新的使用记录=其实已生效，按成功交代——否则提示
+      // 「超时，请重试」而用户照做，就是又一次核销。状态拉不到就看请求
+      // 期间有没有别的刷新已经对上账。
+      var resolution = used
+          ? ResetUseResolution.completed
+          : ResetUseResolution.pending;
+      CodingPlanResetStatus? fresh;
+      if (!used) {
+        try {
+          final s = await _fetchResetStatus();
+          fresh = s == null ? null : CodingPlanResetStatus.parse(s);
+        } catch (_) {
+          // 对账拉不到状态：沿用请求期间已有的结论。
+        }
+        if (!mounted) return;
+        resolution = fresh == null
+            ? ledger.lastResolution
+            : ledger.observe(fresh, resetType, DateTime.now());
+      }
+      if (resolution == ResetUseResolution.completed) {
+        messenger.showSnackBar(const SnackBar(content: Text('已重置，额度刷新中')));
+        // 30s RPC 窗口内退页——旧无守卫的 setState 抛
+        // dispose 异常被 catch 捕获，误报「重置失败：setState() called
+        // after dispose()」（核销其实已成功）。
+        if (!mounted) return;
+        setState(() {
+          _entCache = null;
+          // 新鲜时刻一并作废——重拉若失败，退避必须能接管
+          // （旧成功时刻会把「10 分钟内新鲜」钉成真，自动重试被压）。
+          _entLoadedAt = null;
+          // 对账拿到的状态已是最新，保留；只在本请求直接成功时重拉。
+          if (fresh == null) _resetStatusCache = null;
+        });
+        await _loadEntitlement();
+        if (fresh == null) await _loadResetStatus();
+      } else if (resolution == ResetUseResolution.exhausted) {
+        if (error != null) debugPrint('[usage] reset $resetType failed: $error');
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(tr(resetUseHintExhausted)),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      } else {
+        // 原因给人话；原始错误串只进日志。
+        if (error != null) debugPrint('[usage] reset $resetType failed: $error');
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              tr(error == null ? '重置失败，请重试' : resetFailureHint(error)),
+            ),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+        if (fresh == null) await _loadResetStatus();
+      }
     } finally {
-      if (mounted) setState(() => _resetBusy = false);
+      if (mounted) setState(() => _resetUseInFlight = false);
     }
+  }
+
+  /// 一次额度取数的作用域解析：会话 provider 列表只物化一次——流式输出
+  /// 每帧 rebuild，此前 `_entProviderId` 一次 build 求值两次、每次都把全部
+  /// 会话扫一遍。
+  ///
+  /// 归属链与核心层一致：挂起选择 → 当前会话（活状态 config 有就用活的，
+  /// 没有就用缓存预渲层——冷启首帧 config 常常只在预渲层里）→ 其余会话
+  /// （仅当前/挂起都没有 provider 时，档位与家族一起兜底）。
+  _EntPlanScope _resolveEntPlanScope([AppState? app]) {
+    final state = app ?? AppStateScope.of(context);
+    final sessionId = _sessionId;
+    final sessionProvider = sessionId == null
+        ? null
+        : _nonEmptyProviderId(
+                '${state.conversationStates[sessionId]?.config?['provider'] ?? ''}',
+              ) ??
+              _nonEmptyProviderId('${_cachePreview?.config?['provider'] ?? ''}');
+    final draft = _nonEmptyProviderId(_pendingModelProvider);
+    final current = sessionProvider;
+    final all = <String>[
+      for (final s in state.conversationStates.values)
+        '${s.config?['provider'] ?? ''}',
+    ];
+    final effective = draft ?? current;
+    if (effective != null) {
+      final ownKind = inferPlanKind(
+        currentProvider: current,
+        draftProvider: draft,
+      );
+      final ownFamily = inferPlanFamily(
+        currentProvider: current,
+        draftProvider: draft,
+      );
+      if (ownKind != null) {
+        final family = ownFamily ?? 'bigmodel';
+        return _EntPlanScope(
+          providerId: 'account:$family-$ownKind',
+          family: family,
+          planKind: ownKind,
+        );
+      }
+      if (ownFamily != null && _isAccountProviderId(effective)) {
+        // 派生 provider（闲时/高速卡）：家族认得出、档位认不出。它们是
+        // 母套餐的执行入口，有套餐——卡片不能静音。只有
+        // `account:` 内置 provider 才算派生；自定义 API 的 id 里即便
+        // 恰好带家族字样也没有套餐额度可言。
+        return _derivedEntPlanScope(ownFamily, effective, all);
+      }
+      // 自定义 API：没有套餐额度可言，卡片不出声（planKind 保持 null）；
+      // 请求沿用老口径（家族可从其余会话兜底、档位个人档）。
+      final fallbackFamily =
+          ownFamily ?? inferPlanFamily(allProviders: all) ?? 'bigmodel';
+      return _EntPlanScope(
+        providerId: 'account:$fallbackFamily-$planKindIndividual',
+        family: fallbackFamily,
+        planKind: null,
+      );
+    }
+    // 挂起/当前都没有 provider（新建草稿且无上次选型、config 尚未回填）：
+    // 档位与家族一起走「其余会话」兜底（核心层保证二者同源）。此前档位
+    // 落默认个人档而卡片 planKind 是 null，Start Plan／团队账号整段额度
+    // 不出现。
+    final fallbackKind = inferPlanKind(allProviders: all);
+    final fallbackFamily = inferPlanFamily(allProviders: all);
+    if (fallbackKind != null) {
+      final family = fallbackFamily ?? 'bigmodel';
+      return _EntPlanScope(
+        providerId: 'account:$family-$fallbackKind',
+        family: family,
+        planKind: fallbackKind,
+      );
+    }
+    if (fallbackFamily != null) {
+      final fallbackProvider = _fallbackPlanProviderId(all);
+      if (fallbackProvider != null && _isAccountProviderId(fallbackProvider)) {
+        return _derivedEntPlanScope(fallbackFamily, fallbackProvider, all);
+      }
+      return _EntPlanScope(
+        providerId: 'account:$fallbackFamily-$planKindIndividual',
+        family: fallbackFamily,
+        planKind: null,
+      );
+    }
+    // 里外都没有：沿用老口径（bigmodel 个人档），卡片不出声。
+    return const _EntPlanScope(
+      providerId: 'account:bigmodel-$planKindIndividual',
+      family: 'bigmodel',
+      planKind: null,
+    );
+  }
+
+  /// 派生 provider 的档位：其余会话里同家族的档位（Start→团队→个人），
+  /// 没有先按个人档；请求回 `not_configured` 时由 [_loadEntitlement] 换
+  /// 下一档重查。已经查过就按记住的那一档（快照归属与卡片档位一致）。
+  _EntPlanScope _derivedEntPlanScope(
+    String family,
+    String? providerKey,
+    Iterable<String> all,
+  ) {
+    final remembered =
+        providerKey != null && _entDerivedProviderKey == providerKey
+        ? _entDerivedPlanKind
+        : null;
+    final kind =
+        remembered ?? _siblingPlanKind(family, all) ?? planKindIndividual;
+    return _EntPlanScope(
+      providerId: 'account:$family-$kind',
+      family: family,
+      planKind: kind,
+      derived: true,
+      providerKey: providerKey,
+    );
+  }
+
+  /// 其余会话里同一家族的第一个档位（与核心层兜底同序：Start→团队→个人）。
+  String? _siblingPlanKind(String family, Iterable<String> all) {
+    for (final kind in const [planKindStart, planKindTeam, planKindIndividual]) {
+      for (final provider in all) {
+        if (planFamilyOfProvider(provider) == family &&
+            planKindOfProvider(provider) == kind) {
+          return kind;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// 其余会话兜底用的那一个 provider（与核心层 `_fallbackProvider` 同规则；
+  /// 派生档位解析结果的归属键用）。
+  String? _fallbackPlanProviderId(Iterable<String> all) {
+    for (final kind in const [planKindStart, planKindTeam, planKindIndividual]) {
+      for (final provider in all) {
+        if (planKindOfProvider(provider) == kind) return provider;
+      }
+    }
+    for (final provider in all) {
+      if (planFamilyOfProvider(provider) != null) return provider;
+    }
+    return null;
+  }
+
+  /// 这次要查的套餐（provider id）。官方口径：请求只认这一个 provider，
+  /// 不回退到别的来源（`requirePreferredProvider`＋禁用环境变量 API Key）。
+  String get _entProviderId => _resolveEntPlanScope().providerId;
+
+  Future<Map<String, dynamic>?> _callEntitlementSnapshot(
+    ChannelClient channels,
+    String family,
+    String planKind,
+  ) async {
+    final res = await channels.call(
+      Channels.usageStats,
+      'getEntitlementSnapshot',
+      [
+        {
+          'includeSubscription': true,
+          ...codingPlanScope(family, planKind),
+          'allowDisabledPreferredProvider': true,
+          'requirePreferredProvider': true,
+          'allowEnvApiKey': false,
+        },
+      ],
+      timeout: const Duration(seconds: 30),
+    );
+    return res is Map ? res.cast<String, dynamic>() : null;
   }
 
   Future<void> _loadEntitlement() async {
     final app = AppStateScope.of(context);
     final bridge = app.bridge;
-    if (bridge == null) return;
+    if (bridge == null) {
+      // 没有桥就没有在途请求：清掉归属，免得上层把「在途查的是别的套餐」
+      // 误判成套餐又变了而反复重拉。
+      _entLoadingProviderId = null;
+      return;
+    }
+    // 请求归属在发起时就钉死：响应到达时再读「当前套餐」会把旧套餐的慢
+    // 响应标成新套餐的缓存（切模型时两次拉取并发的竞态）。
+    final scope = _resolveEntPlanScope(app);
+    final family = scope.family;
+    var planKind = scope.planKind ?? planKindIndividual;
+    var providerId = 'account:$family-$planKind';
+    final gen = ++_entRequestGen;
     _entLastAttemptAt = DateTime.now();
+    _entLastAttemptProviderId = providerId;
+    _entLoadingProviderId = providerId;
     setState(() => _entLoading = true);
     try {
-      final res = await bridge.channels.call(
-        Channels.usageStats,
-        'getEntitlementSnapshot',
-        [
-          {
-            'includeSubscription': true,
-            'preferredProviderId': 'account:${_entFamily()}-${_entPlanKind()}',
-            'accountAccess': {
-              'type': 'zhipu-account',
-              'accountType': _entFamily(),
-              'mode': _entPlanKind(),
-              'entitled': true,
-            },
-            'allowDisabledPreferredProvider': true,
-          },
-        ],
-        timeout: const Duration(seconds: 30),
+      var snapshot = await _callEntitlementSnapshot(
+        bridge.channels,
+        family,
+        planKind,
       );
-      if (mounted) {
-        setState(() {
-          _entCache = res is Map ? res.cast<String, dynamic>() : null;
-          // 验收#2：记住快照所属档位，供开卡时比对失效。
-          _entCachePlanKind = _entPlanKind();
-          _entLoadedAt = DateTime.now();
-          _entLoading = false;
-          _entFailCount = 0;
-        });
+      if (!mounted) return;
+      // 已有更新的请求在途：由它负责收尾。
+      if (gen != _entRequestGen) return;
+      // 派生 provider（闲时/高速）：档位从 id 认不出，先按推出来的那一档
+      // 查；账号的当前套餐不是这一档会回 not_configured——同家族依次换
+      // Start／团队／个人里还没试过的再查（一个账号同一时刻只有一档，
+      // 最多三发）。哪一档拿到数据，快照归属与卡片档位就按哪一档算。
+      if (scope.derived) {
+        final tried = <String>{planKind};
+        while (_entitlementNotConfigured(snapshot) &&
+            tried.length < _planKindProbeOrder.length) {
+          planKind = _planKindProbeOrder.firstWhere(
+            (kind) => !tried.contains(kind),
+          );
+          tried.add(planKind);
+          providerId = 'account:$family-$planKind';
+          // 先记住再发请求：响应到达时 _entProviderId 要与在途的这份一致，
+          // 否则会被当成「套餐已变」而丢弃重拉。
+          _entDerivedPlanKind = planKind;
+          _entDerivedProviderKey = scope.providerKey;
+          _entLoadingProviderId = providerId;
+          snapshot = await _callEntitlementSnapshot(
+            bridge.channels,
+            family,
+            planKind,
+          );
+          if (!mounted) return;
+          if (gen != _entRequestGen) return;
+        }
       }
+      // 响应到达时已换了套餐：这份属于旧套餐，丢弃并按新套餐重拉。
+      if (providerId != _entProviderId) {
+        setState(() {
+          _invalidateEntitlement();
+          _entLoading = false;
+        });
+        _loadEntitlement();
+        return;
+      }
+      _entLoadingProviderId = null;
+      setState(() {
+        _entCache = snapshot;
+        // 记住快照所属套餐，供开卡/切套餐时比对失效。
+        _entCacheProviderId = snapshot == null ? null : providerId;
+        _entLoadedAt = DateTime.now();
+        _entLoading = false;
+        _entFailCount = 0;
+      });
+      unawaited(_loadCredits(bridge, providerId, family, planKind));
     } catch (_) {
-      if (mounted) {
+      if (mounted && gen == _entRequestGen) {
+        _entLoadingProviderId = null;
         setState(() {
           _entLoading = false;
           _entFailCount++;
@@ -3994,29 +4728,58 @@ class _ConversationPageState extends State<ConversationPage> {
     }
   }
 
-  String _entFamily() {
-    for (final s in AppStateScope.of(context).conversationStates.values) {
-      final p = '${s.config?['provider'] ?? ''}';
-      if (p.contains('zai')) return 'zai';
-      if (p.contains('bigmodel')) return 'bigmodel';
+  /// 加油包只读查询：沿用 entitlement 的请求归属，旧响应不得盖到新套餐。
+  Future<void> _loadCredits(
+    BridgeSession bridge,
+    String providerId,
+    String family,
+    String planKind,
+  ) async {
+    final gen = ++_creditsGen;
+    if (!isIndividualCodingPlanProvider(providerId) ||
+        !codingPlanCreditsEligible(_entCache)) {
+      setState(() {
+        _creditsCache = null;
+        _creditsRollout = false;
+      });
+      return;
     }
-    return 'bigmodel';
+    final scope = codingPlanScope(family, planKind);
+    final enabled = await codingPlanCreditsRolloutEnabled(bridge, family);
+    if (!mounted || gen != _creditsGen) return;
+    if (!enabled) {
+      setState(() {
+        _creditsCache = null;
+        _creditsRollout = false;
+      });
+      return;
+    }
+    try {
+      final res = await bridge.channels.call(
+        Channels.usageStats,
+        'getCodingPlanCredits',
+        [
+          {
+            'preferredProviderId': providerId,
+            'accountAccess': scope['accountAccess'],
+          },
+        ],
+        timeout: const Duration(seconds: 20),
+      ).timeout(const Duration(seconds: 12));
+      if (!mounted || gen != _creditsGen) return;
+      setState(() {
+        _creditsRollout = true;
+        _creditsCache = res is Map ? res.cast<String, dynamic>() : null;
+      });
+    } catch (_) {
+      if (!mounted || gen != _creditsGen) return;
+      // 旧桌面无方法、账号不符或换号中：不沿用旧余额，不弹协议错误。
+      setState(() {
+        _creditsRollout = true;
+        _creditsCache = null;
+      });
+    }
   }
-
-  /// 用户反馈（2026-10-31）：状态环/用量卡跟随当前模型的套餐——此前
-  /// 硬编码 individual-coding-plan，切到 Start Plan 模型后额度不变。
-  /// 验收#2 修正：当前会话 config 优先（多会话不同套餐互不串档），
-  /// 草稿页用挂起 provider；两者皆无才扫全局会话保底。
-  String _entPlanKind() => inferEntPlanKind(
-    currentProvider: _sessionId == null
-        ? null
-        : '${AppStateScope.of(context).conversationStates[_sessionId]?.config?['provider'] ?? ''}',
-    draftProvider: _pendingModelProvider,
-    allProviders: [
-      for (final s in AppStateScope.of(context).conversationStates.values)
-        '${s.config?['provider'] ?? ''}',
-    ],
-  );
 
   Future<void> _showAddSheet() async {
     // entry-polish-1：面板回归纯"添加"语义 5 项（早前批次 的
@@ -4499,7 +5262,19 @@ class _ConversationPageState extends State<ConversationPage> {
         (
           '编辑并重发',
           Icons.edit_outlined,
-          () => _editUserRow(app, sessionId, target, '${row['text'] ?? ''}'),
+          () => _editUserRow(
+            app,
+            sessionId,
+            row,
+            target,
+            '${row['text'] ?? ''}',
+            canRewindFiles: canRewindFilesForUserRow(
+              row,
+              _sub?.state.rows ?? const [],
+              isRunning: _sub?.state.isRunning ?? false,
+              availability: mapOf(_sub?.state.snapshot?['availability']),
+            ),
+          ),
         ),
     ];
     if (options.isEmpty) return;
@@ -4531,85 +5306,400 @@ class _ConversationPageState extends State<ConversationPage> {
   Future<void> _editUserRow(
     AppState app,
     String sessionId,
+    Map<String, dynamic> row,
     Map<String, dynamic> target,
-    String original,
-  ) async {
-    final controller = TextEditingController(text: original);
-    final text = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('编辑消息'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              '重发后，这条消息之后的所有回复将被丢弃并重新生成。',
-              style: TextStyle(
-                fontSize: AppType.uiCaption,
-                color: context.colors.warning,
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: controller,
-              maxLines: 4,
-              autofocus: true,
-              style: const TextStyle(fontSize: AppType.mobileInputSafe),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.pop(dialogContext, controller.text.trim()),
-            child: const Text('重发'),
-          ),
-        ],
-      ),
-    );
-    // #14：对话框关闭即释放 controller（此前每次编辑泄漏一个）。
-    controller.dispose();
-    if (text != null && text.isNotEmpty && mounted) {
-      try {
-        final res = await app.editUserQuery(sessionId, target, text);
-        if (!mounted) return;
-        // 复用 run() 的 ack 范式（#11）：sendCommand 对 rejected/stale
-        // 耗尽只打日志正常返回——被拒不能当成功。
-        if (res is Map && res['status'] is String) {
-          final st = res['status'] as String;
-          if (st != 'accepted' && st != 'duplicate' && st != 'noop') {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('操作未生效（${res['reasonCode'] ?? st}）'),
-                duration: const Duration(seconds: 3),
-              ),
-            );
-          }
-        }
-      } catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('编辑失败：${humanizeError(e)}'),
-            duration: const Duration(seconds: 3),
+    String original, {
+    bool canRewindFiles = false,
+  }) async {
+    if (_editingUserRow) return;
+    _editingUserRow = true;
+    final messenger = ScaffoldMessenger.of(context);
+    // 回到编辑框时沿用的正文与回退开关能力位：复核失败或回退被服务端拦截
+    // 后，用户已输入的替换文本不得丢失（官方在 blocked 时保持编辑态）。
+    var draftText = original;
+    var draftCanRewind = canRewindFiles;
+    // 本轮是否已带文件回退发出——超时不等于未生效的判定依据。
+    var rewindRequested = false;
+    try {
+      while (true) {
+        rewindRequested = false;
+        // 将 TextEditingController 托管在独立 StatefulWidget 中，等退出过渡
+        // 结束再于 State.dispose() 释放——否则弹窗刚 pop 随即再弹二次确认框会
+        // 触发 exiting 路由重绘已销毁 controller 崩溃。
+        final edited = await showDialog<({String text, bool rewindFiles})>(
+          context: context,
+          builder: (_) => _EditUserQueryDialog(
+            original: draftText,
+            canRewindFiles: draftCanRewind,
           ),
         );
+        if (edited == null || edited.text.isEmpty || !mounted) return;
+        final originalQuotes = row['conversationQuotes'];
+        final submission = resolveEditedSubmission(
+          edited.text,
+          // 官方 resolveEditedInput 会用原消息的附件／引用重算；有它们时
+          // /compact、/goal 只能按文本，客户端声明必须与服务端一致。
+          attachmentCount: _attachmentsOf(row).length,
+          contextAttachmentCount: originalQuotes is List
+              ? originalQuotes.length
+              : 0,
+        );
+        final blockReason = replacementSubmissionBlockReason(
+          submission,
+          planEnabled: _planEnabledOf(_sub?.state),
+        );
+        if (blockReason != null) {
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(blockReason),
+              duration: const Duration(seconds: 3),
+            ),
+          );
+          // 与官方 blocked 一致：不把无效命令发出去，也不丢用户已输入文本。
+          draftText = edited.text;
+          continue;
+        }
+        final replacementKind = submission.wireKind!;
+        final rewindFiles = edited.rewindFiles && draftCanRewind;
+        if (rewindFiles) {
+          final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (confirmContext) => AlertDialog(
+              key: const ValueKey('edit-rewind-confirm-dialog'),
+              backgroundColor: confirmContext.colors.card,
+              surfaceTintColor: Colors.transparent,
+              title: const Text('确认同时回退文件改动？'),
+              content: const Text(
+                '除丢弃此轮之后的对话回复外，还会把此轮之后由 AI 修改的文件恢复到本轮开始前。如检测到外部修改或被忽略的文件，本次不会写入任何文件且对话不会被裁剪。',
+              ),
+              actions: [
+                TextButton(
+                  key: const ValueKey('edit-rewind-confirm-cancel'),
+                  onPressed: () => Navigator.pop(confirmContext, false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  key: const ValueKey('edit-rewind-confirm-ok'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: confirmContext.colors.warning,
+                  ),
+                  onPressed: () => Navigator.pop(confirmContext, true),
+                  child: const Text('确认回退并重发'),
+                ),
+              ],
+            ),
+          );
+          if (!mounted) return;
+          if (confirmed != true) {
+            // 只取消了「同步回退文件改动」：回编辑框，文本与回退开关照旧。
+            draftText = edited.text;
+            continue;
+          }
+          // 弹窗期间会话可能进入 running 或该轮文件已被回滚：发送前按实时行
+          // 复核能力位。订阅不在（重订阅窗口）同样按「无法复核」处理——
+          // 回退会改文件，宁可让用户重试，不带着过期判断发出。
+          final liveState = _sub?.state;
+          Map<String, dynamic>? liveRow;
+          if (liveState != null) {
+            final targetRowId = intOf(row['rowId']);
+            final targetEntityId = '${row['entityId'] ?? ''}'.trim();
+            for (final candidate in liveState.rows) {
+              if (candidate['kind'] != 'userInput') continue;
+              final cid = intOf(candidate['rowId']);
+              final ceid = '${candidate['entityId'] ?? ''}'.trim();
+              if (targetRowId != null && cid != null) {
+                if (cid == targetRowId &&
+                    (targetEntityId.isEmpty ||
+                        ceid.isEmpty ||
+                        ceid == targetEntityId)) {
+                  liveRow = candidate;
+                  break;
+                }
+              } else if (targetEntityId.isNotEmpty && ceid == targetEntityId) {
+                liveRow = candidate;
+                break;
+              }
+            }
+          }
+          final stillAllowed =
+              liveState != null &&
+              liveRow != null &&
+              canRewindFilesForUserRow(
+                liveRow,
+                liveState.rows,
+                isRunning: liveState.isRunning,
+                availability: mapOf(liveState.snapshot?['availability']),
+              );
+          if (!stillAllowed) {
+            messenger.showSnackBar(
+              const SnackBar(
+                content: Text('会话状态已变化，无法回退文件改动'),
+                duration: Duration(seconds: 3),
+              ),
+            );
+            // 保留已输入文本回到编辑框；目标行已不在窗口或能力位已消失，
+            // 回退开关不再提供。
+            draftText = edited.text;
+            draftCanRewind = false;
+            continue;
+          }
+        }
+        rewindRequested = rewindFiles;
+        final res = await app.editUserQuery(
+          sessionId,
+          target,
+          edited.text,
+          workspaceMode: rewindFiles ? 'rewind' : null,
+          replacementKind: replacementKind,
+        );
+        if (!mounted) return;
+        final outerStatus = res is Map && res['status'] is String
+            ? res['status'] as String
+            : null;
+        final outerAccepted =
+            outerStatus == null ||
+            outerStatus == 'accepted' ||
+            outerStatus == 'duplicate' ||
+            outerStatus == 'noop';
+        final ackResult = (res is Map && res['result'] is Map)
+            ? (res['result'] as Map).cast<String, dynamic>()
+            : (res is Map ? res.cast<String, dynamic>() : null);
+        if (outerAccepted &&
+            ackResult != null &&
+            '${ackResult['disposition'] ?? ''}' == 'blocked') {
+          final reasonCode = '${ackResult['reasonCode'] ?? ''}';
+          final preview = mapOf(ackResult['preview']);
+          final retryPreserve = await _showEditRewindBlockedDialog(
+            reasonCode: reasonCode,
+            preview: preview,
+          );
+          if (!mounted) return;
+          if (retryPreserve == true) {
+            // 此次不带回退：文件不会被改，失败文案回到普通编辑的口径。
+            rewindRequested = false;
+            final fallbackRes = await app.editUserQuery(
+              sessionId,
+              target,
+              edited.text,
+              replacementKind: replacementKind,
+            );
+            if (!mounted) return;
+            _reportEditAckFailure(messenger, fallbackRes);
+            return;
+          }
+          // 拦截提示框点取消：保持编辑态（文本回编辑框）。服务端已判定本轮
+          // 无法安全回退，回退开关不再提供。
+          draftText = edited.text;
+          draftCanRewind = false;
+          continue;
+        }
+        _reportEditAckFailure(messenger, res);
+        return;
       }
+    } catch (e) {
+      if (!mounted) return;
+      // 带文件回退的编辑超时或响应帧丢失≠未生效：命令可能已被桌面执行
+      // （文件已还原、对话已裁剪），按「结果未知」提示核对，不能当成失败让
+      // 用户重来。
+      final unknownAfterRewind =
+          rewindRequested &&
+          (e is TimeoutException || '$e'.contains('response frame lost'));
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            unknownAfterRewind
+                ? tr('结果未知：无法确认编辑是否已生效，请核对会话与文件')
+                : '${tr('编辑失败：')}${tr(humanizeError(e))}',
+            translate: false,
+          ),
+          duration: Duration(seconds: unknownAfterRewind ? 6 : 3),
+        ),
+      );
+    } finally {
+      _editingUserRow = false;
     }
   }
 
-  /// 附件查看（波次 3b → 阶段 3 第三段按官方语义仲裁重写）：
-  /// 授权面只有 userInput 行自身（v4-gateway resolveReadableMediaAttachment，
-  /// v4-gateway.ts:2204-2277）——image/* 与 video/* 与 application/pdf、
-  /// 以及 text/plain 且 sourceKind∈{topic-history,clipboard-text} 可预览；
-  /// 调用构造=官方 openXxxPreview（video/pdf/text 必须 target{rowId,
-  /// entityId=消息id}+attachmentIndex 成对，image 可 ref-only）。
-  /// 工具结果 ref（toolCall 行输出）不在授权面——previewRefNotAuthorized
-  /// 是官方设计边界（阶段 2 遗留 定论， 批）。
+  void _reportEditAckFailure(ScaffoldMessengerState messenger, dynamic res) {
+    // 复用 run() 的 ack 范式（#11）：sendCommand 对 rejected/stale
+    // 耗尽只打日志正常返回——被拒不能当成功；忽略可选 replacementKind。
+    if (res is Map && res['status'] is String) {
+      final st = res['status'] as String;
+      if (st != 'accepted' && st != 'duplicate' && st != 'noop') {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('操作未生效（${res['reasonCode'] ?? st}）'),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+        return;
+      }
+    }
+    final ackResult = (res is Map && res['result'] is Map)
+        ? (res['result'] as Map).cast<String, dynamic>()
+        : (res is Map ? res.cast<String, dynamic>() : null);
+    if (ackResult != null &&
+        '${ackResult['disposition'] ?? ''}' == 'blocked') {
+      final reason = '${ackResult['reasonCode'] ?? 'blocked'}';
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('操作未生效（$reason）'),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
+  Future<bool?> _showEditRewindBlockedDialog({
+    required String reasonCode,
+    required Map<String, dynamic>? preview,
+  }) {
+    final reasonText = editRewindBlockedReasonText(reasonCode);
+    final summary = buildEditRewindBlockedSummary(preview);
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final c = dialogContext.colors;
+        final isNarrow =
+            MediaQuery.sizeOf(dialogContext).width < 340 ||
+            MediaQuery.textScalerOf(dialogContext).scale(1) > 1.15;
+        return AlertDialog(
+          key: const ValueKey('edit-rewind-blocked-dialog'),
+          backgroundColor: c.card,
+          surfaceTintColor: Colors.transparent,
+          title: const Text('文件无法安全回退'),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 320),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    reasonText,
+                    style: TextStyle(
+                      fontSize: AppType.uiCaption,
+                      color: c.foreground,
+                    ),
+                  ),
+                  if (summary.countSummary.isNotEmpty ||
+                      summary.paths.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: c.background,
+                        borderRadius: BorderRadius.circular(AppRadius.sm),
+                        border: Border.all(color: c.border),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (summary.countSummary.isNotEmpty)
+                            Text(
+                              summary.countSummary,
+                              translate: false,
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                fontWeight: FontWeight.w500,
+                                color: c.foregroundSubtle,
+                              ),
+                            ),
+                          if (summary.paths.isNotEmpty) ...[
+                            if (summary.countSummary.isNotEmpty)
+                              const SizedBox(height: 6),
+                            for (final path in summary.paths)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 2),
+                                child: Text(
+                                  path,
+                                  translate: false,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    fontFamily: 'monospace',
+                                    color: c.foreground,
+                                  ),
+                                ),
+                              ),
+                            if (summary.moreCount > 0)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text(
+                                  '另有 ${summary.moreCount} 个文件未展开',
+                                  style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: c.foregroundSubtle,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: isNarrow
+              ? [
+                  SizedBox(
+                    width: double.infinity,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        FilledButton(
+                          key: const ValueKey('edit-rewind-blocked-preserve'),
+                          onPressed: () => Navigator.pop(dialogContext, true),
+                          child: const Text('保留文件并重发'),
+                        ),
+                        const SizedBox(height: 6),
+                        TextButton(
+                          key: const ValueKey('edit-rewind-blocked-cancel'),
+                          onPressed: () => Navigator.pop(dialogContext, false),
+                          child: const Text('取消'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ]
+              : [
+                  TextButton(
+                    key: const ValueKey('edit-rewind-blocked-cancel'),
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: const Text('取消'),
+                  ),
+                  FilledButton(
+                    key: const ValueKey('edit-rewind-blocked-preserve'),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                    ),
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    child: const Text('保留文件并重发'),
+                  ),
+                ],
+        );
+      },
+    );
+  }
+
+  /// 附件查看：官方 4.1.x 起文本类与 PDF 也在精确授权面内
+  /// （v4-gateway resolveReadableMediaAttachment，packages/shared/src/
+  /// media-preview.ts）。判定与读取共用同一份规则
+  /// （core/attachment_preview.dart），手机只实现有渲染器的档：
+  /// 图片（原有）、文本、PDF；视频与 Office 仍提示到电脑端。
+  ///
+  /// 调用构造=官方 openXxxPreview：PDF／文本必须 target{rowId,entityId=
+  /// 消息id}+attachmentIndex 成对，图片可 ref-only。工具结果 ref（toolCall
+  /// 行输出）不在授权面，previewRefNotAuthorized 是官方设计边界。
+  ///
+  /// 文本超过 512KiB 与 PDF 超过 16MiB 都在读取前拦截：不为了提示「太大」
+  /// 而白拉整包字节。
   Future<void> _openAttachmentAt(Map<String, dynamic> row, int index) async {
     final sessionId = _sessionId;
     if (sessionId == null) return;
@@ -4618,60 +5708,24 @@ class _ConversationPageState extends State<ConversationPage> {
     final att = list[index];
     final fileName = '${att['fileName'] ?? att['filename'] ?? '附件'}';
     final mime = '${att['mime'] ?? ''}'.toLowerCase();
-    final sourceKind = '${att['sourceKind'] ?? ''}';
-    final isTextMaterial =
-        mime == 'text/plain' &&
-        (sourceKind == 'topic-history' || sourceKind == 'clipboard-text');
-    // 视频/PDF 没有播放/渲染插件（协议读取返回原始字节，Image.memory 只会
-    // 显示「非图片附件」）：此前前置提示且不发起读取。文件下载
-    // （2026-11-13）：改为引导「保存到手机」——附件读取（≤32MB）走
-    // SAF 另存为，系统应用接管查看。
-    final previewable = mime.startsWith('image/') || isTextMaterial;
-    if (!previewable) {
-      final ok = await showConfirmDialog(
-        context,
-        title: tr('保存附件到手机'),
-        message: tr('"$fileName"暂不支持在手机端预览，可保存后用系统应用打开'),
-        confirmLabel: tr('保存到手机'),
-      );
-      if (!ok) return;
-      if (!mounted) return;
-      // 官方 target 构造：rowId+entityId（userInput 行的 entityId=消息id）。
-      final rowId = row['rowId'];
-      final entityId = '${row['entityId'] ?? ''}';
-      Map<String, dynamic>? target;
-      int? attIdx;
-      if (rowId is int && entityId.isNotEmpty) {
-        target = {'rowId': rowId, 'entityId': entityId};
-        attIdx = index;
-      }
-      final refForRead = target != null
-          ? '${att['ref']}'
-          : '${att['previewRef'] ?? att['ref']}';
-      try {
-        final data = await AppStateScope.of(context).attachmentRead(
-          sessionId,
-          refForRead,
-          target: target,
-          attachmentIndex: attIdx,
-        );
-        if (!mounted) return;
-        await saveBytesToPhone(
-          context,
-          fileName: fileName,
-          bytes: Uint8List.fromList(data.bytes),
-          mimeType: mime.isNotEmpty ? mime : null,
-        );
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('附件读取失败：$e'),
-              duration: const Duration(seconds: 3),
-            ),
-          );
-        }
-      }
+    final kind = resolveAttachmentPreviewKind(fileName, mime);
+    final size = att['bytes'];
+    // 应用内无渲染器的类别（未知类型/视频/Office）与预览超限的文本/PDF：
+    // 引导「保存到手机」（ZPocket 文件下载，2026-11-13）——附件读取
+    // （≤32MB）走 SAF 另存为，系统应用接管查看；上游对这些只提示到电脑
+    // 端查看。超限判定在读取前完成：不为了提示「太大」白拉整包字节。
+    final saveInsteadOfPreview =
+        kind == AttachmentPreviewKind.unsupported ||
+        kind == AttachmentPreviewKind.video ||
+        kind == AttachmentPreviewKind.office ||
+        (kind == AttachmentPreviewKind.text &&
+            size is num &&
+            size > kAttachmentTextPreviewMaxBytes) ||
+        (kind == AttachmentPreviewKind.pdf &&
+            ((size is num && size > 16 * 1024 * 1024) ||
+                !ZpCapabilities.supportsInAppPdfPreview));
+    if (saveInsteadOfPreview) {
+      await _saveAttachmentToPhone(sessionId, row, index, att, fileName, mime);
       return;
     }
     // 官方 target 构造：rowId+entityId（userInput 行的 entityId=消息id）。
@@ -4696,60 +5750,48 @@ class _ConversationPageState extends State<ConversationPage> {
         attachmentIndex: attIdx,
       );
       if (!mounted) return;
-      if (isTextMaterial) {
+      if (kind == AttachmentPreviewKind.text) {
         // attachmentRead 返回原始文件字节
         // （UTF-8）——String.fromCharCodes 逐字节当码元，中文/emoji 全
         // 乱码；allowMalformed 容忍残缺尾字节。
         final text = utf8.decode(data.bytes, allowMalformed: true);
-        showDialog<void>(
-          context: context,
-          builder: (dialogContext) => Dialog(
-            insetPadding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Text(
-                    fileName,
-                    style: const TextStyle(fontSize: AppType.uiCaption),
-                  ),
-                ),
-                Flexible(
-                  child: SingleChildScrollView(
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      child: Text(
-                        text,
-                        style: const TextStyle(
-                          fontSize: AppType.uiCaption,
-                          fontFamily: 'monospace',
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () {
-                    Navigator.pop(dialogContext);
-                    unawaited(
-                      saveBytesToPhone(
-                        context,
-                        fileName: fileName,
-                        bytes: Uint8List.fromList(utf8.encode(text)),
-                        mimeType: 'text/plain',
-                      ),
-                    );
-                  },
-                  child: const Text('保存到手机'),
-                ),
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
-                  child: const Text('关闭'),
-                ),
-              ],
+        final bytes = Uint8List.fromList(data.bytes);
+        await Navigator.push<void>(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => TextFilePreviewPage(
+              title: fileName,
+              fileName: fileName,
+              content: text,
+              // ZPocket 文件下载：保存 attachmentRead 的原始字节（不经
+              // 解码再编码），与上游本页的分享钮并存。
+              onSave: () => saveBytesToPhone(
+                context,
+                fileName: fileName,
+                bytes: bytes,
+                mimeType: mime.isNotEmpty ? mime : null,
+              ),
+            ),
+          ),
+        );
+        return;
+      }
+      if (kind == AttachmentPreviewKind.pdf) {
+        final bytes = Uint8List.fromList(data.bytes);
+        await Navigator.push<void>(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => ArtifactPdfPage(
+              title: fileName,
+              bytes: bytes,
+              // ZPocket 文件下载：PDF 合并前即可存到手机，应用内预览页
+              // 同样保留保存入口（与上游分享钮并存）。
+              onSave: () => saveBytesToPhone(
+                context,
+                fileName: fileName,
+                bytes: bytes,
+                mimeType: mime.isNotEmpty ? mime : 'application/pdf',
+              ),
             ),
           ),
         );
@@ -4809,6 +5851,73 @@ class _ConversationPageState extends State<ConversationPage> {
             ],
           ),
         ),
+      );
+    } catch (e) {
+      if (mounted) {
+        final raw = '$e';
+        final unsupportedOnDesktop =
+            raw.contains('fault.attachment.previewRefNotAuthorized') ||
+            raw.contains('fault.attachment.previewNotMedia');
+        // 旧桌面不认文本类／PDF 的精确读取（或 ref 不在授权面）：官方错误
+        // 原文不当用户提示，明确到电脑端查看；其它读取失败保留原因。
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              unsupportedOnDesktop
+                  ? tr('当前电脑端不支持预览此附件，请在电脑端查看')
+                  : '${tr('附件读取失败：')}${tr(humanizeError(e))}',
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    }
+  }
+
+  /// 附件「保存到手机」（SAF 另存为）：确认后才经 attachmentRead 读取整包
+  /// 字节再落盘——确认前不发起读取。用于应用内无渲染器的类别与预览超限
+  /// 的文本/PDF（见 [_openAttachmentAt]）。
+  Future<void> _saveAttachmentToPhone(
+    String sessionId,
+    Map<String, dynamic> row,
+    int index,
+    Map<String, dynamic> att,
+    String fileName,
+    String mime,
+  ) async {
+    final ok = await showConfirmDialog(
+      context,
+      title: tr('保存附件到手机'),
+      message: tr('"$fileName"暂不支持在手机端预览，可保存后用系统应用打开'),
+      confirmLabel: tr('保存到手机'),
+    );
+    if (!ok) return;
+    if (!mounted) return;
+    // 官方 target 构造：rowId+entityId（userInput 行的 entityId=消息id）。
+    final rowId = row['rowId'];
+    final entityId = '${row['entityId'] ?? ''}';
+    Map<String, dynamic>? target;
+    int? attIdx;
+    if (rowId is int && entityId.isNotEmpty) {
+      target = {'rowId': rowId, 'entityId': entityId};
+      attIdx = index;
+    }
+    final refForRead = target != null
+        ? '${att['ref']}'
+        : '${att['previewRef'] ?? att['ref']}';
+    try {
+      final data = await AppStateScope.of(context).attachmentRead(
+        sessionId,
+        refForRead,
+        target: target,
+        attachmentIndex: attIdx,
+      );
+      if (!mounted) return;
+      await saveBytesToPhone(
+        context,
+        fileName: fileName,
+        bytes: Uint8List.fromList(data.bytes),
+        mimeType: mime.isNotEmpty ? mime : null,
       );
     } catch (e) {
       if (mounted) {
@@ -4875,6 +5984,9 @@ class _ConversationPageState extends State<ConversationPage> {
   @override
   Widget build(BuildContext context) {
     final app2 = AppStateScope.of(context);
+    // 一次 build 只解析一次额度作用域（流式每帧 rebuild，全部会话的
+    // provider 只物化这一份；守卫与卡片共用，不再各算各的）。
+    final entScope = _resolveEntPlanScope(app2);
     // 6.2 选分支：顶栏分支标签懒加载（缓存键守卫，见方法注）。
     _maybeLoadBranchInfo(app2);
     final state = _sub?.state;
@@ -5287,6 +6399,7 @@ class _ConversationPageState extends State<ConversationPage> {
                         _error ??
                             '这条消息服务端处理失败（常见原因：所选模型不可'
                                 '用）。换模型后重发即可',
+                        translate: _error == null,
                         style: TextStyle(
                           fontSize: AppType.uiXs,
                           color: context.colors.destructive,
@@ -5334,7 +6447,7 @@ class _ConversationPageState extends State<ConversationPage> {
                   });
                 }
                 return GestureDetector(
-                  // 验收①：详情卡开着时，点消息区任意位置收起（除绿点开关
+                  // 验收①：详情卡开着时，点消息区任意位置收起（除状态开关
                   // 外的第二关闭路径，桌面 hover 消失语义的手机等价）。
                   behavior: HitTestBehavior.translucent,
                   onTap: _usageCardOpen
@@ -5566,12 +6679,36 @@ class _ConversationPageState extends State<ConversationPage> {
           Builder(
             builder: (_) {
               final stale = entitlementShouldReload(
-                now: DateTime.now(),
+                now:
+                    ConversationPage.debugEntitlementNow?.call() ??
+                    DateTime.now(),
                 loadedAt: _entLoadedAt,
                 lastAttemptAt: _entLastAttemptAt,
                 failCount: _entFailCount,
               );
-              if (stale && !_entLoading) {
+              // 套餐变了（选了别的套餐的模型、发送后配置落地、发送失败回退）：
+              // 旧套餐的快照立即作废、在途的旧请求作数不作效，马上按新套餐
+              // 重拉，不等 10 分钟陈旧判据、也不等旧响应回来。
+              // 上次失败且无缓存时还要看「上一次请求是按哪一档发的」——
+              // 只比缓存/在途两份快照会漏，得干等失败退避到点。
+              final planChanged = _entCache != null
+                  ? _entCacheProviderId != entScope.providerId
+                  : _entLoading
+                  ? _entLoadingProviderId != entScope.providerId
+                  : _entLastAttemptProviderId != null &&
+                        _entLastAttemptProviderId != entScope.providerId;
+              // 冷启首帧：订阅与缓存预渲都还没到，此刻没有任何 provider
+              // 信号——抢跑必按默认个人档发一条错请求。等首份
+              // 状态/预渲落地再拉（用户开卡时仍会直接拉）。
+              final awaitingSessionInit =
+                  _sessionId != null && _sub == null && _cachePreview == null;
+              if (planChanged) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted) return;
+                  setState(_invalidateEntitlement);
+                  _loadEntitlement();
+                });
+              } else if (stale && !_entLoading && !awaitingSessionInit) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
                   if (mounted) _loadEntitlement();
                 });
@@ -5581,6 +6718,32 @@ class _ConversationPageState extends State<ConversationPage> {
               // 低额提醒走"展示即记录"持久化（UiPrefs，官方 reminderStore
               // 语义），本页实例已展示过的键继续显示（owner 语义）。
               final cfg = _sub?.state.config;
+              final activeProviderId = '${cfg?['provider'] ?? ''}';
+              final control = _sub?.state.snapshot?['control'];
+              final lastError = control is Map ? control['lastError'] : null;
+              final errorCode = lastError is Map ? '${lastError['code'] ?? ''}' : '';
+              final personalQs = buildPersonalQuotaBannerState(
+                _entCache,
+                activeProviderId: activeProviderId,
+                credits: _creditsCache,
+                creditsRolloutEnabled: _creditsRollout,
+                creditsScope: entScope.providerId,
+                serverProviderLimitedBusinessCode: errorCode,
+                personalConcurrentLimited: const {'3008', '3009', '3010'}
+                    .contains(errorCode),
+              );
+              if (personalQs != null) {
+                if (_quotaDismissedKeys.contains(personalQs.reminderKey)) {
+                  return const SizedBox.shrink();
+                }
+                return QuotaBanner(
+                  state: personalQs,
+                  dismissedKeys: _quotaDismissedKeys,
+                  onDismiss: () => setState(
+                    () => _quotaDismissedKeys.add(personalQs.reminderKey),
+                  ),
+                );
+              }
               final cfgModel = '${cfg?['model'] ?? ''}';
               final qs = buildQuotaBannerState(
                 _entCache,
@@ -5643,8 +6806,7 @@ class _ConversationPageState extends State<ConversationPage> {
               },
               onDismiss: () => setState(() => _readyArtifactRun = null),
             ),
-          // Goal 面板（有目标时置顶于 chrome 区）
-          if (state != null) GoalPanel(state: state, sessionId: _sessionId),
+          // Goal 由下方状态胶囊统一入口，不再叠加顶部折叠卡。
           // 审批横幅（pendingInteractions，先到先得）
           if (state != null)
             // V3 动效包#4：审批横幅从输入栏方向滑入（250ms 一次性）。
@@ -5731,11 +6893,11 @@ class _ConversationPageState extends State<ConversationPage> {
               _fileCandidates = const [];
             }),
           ),
-          // 用量详情卡（状态点开关，桌面悬停卡的手机等价物——用户设计）。
+          // 用量详情卡（状态环／上下文胶囊共用开关，桌面悬停卡的手机等价物）。
           if (_usageCardOpen)
             Builder(
               builder: (_) {
-                final cwNow = state?.usage?['contextWindow'];
+                final cwNow = effState?.usage?['contextWindow'];
                 final bdNow = cwNow is Map ? cwNow['breakdown'] : null;
                 if (bdNow is List && bdNow.isNotEmpty) {
                   _lastBreakdown[_sessionId ?? ''] = bdNow
@@ -5750,16 +6912,19 @@ class _ConversationPageState extends State<ConversationPage> {
                     keyboardDismissBehavior:
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     child: ContextDetailsCard(
-                      state: state ?? ConversationState(),
+                      state: effState ?? ConversationState(),
                       entitlement: _entCache,
                       entitlementLoading: _entLoading,
+                      planKind: entScope.planKind,
+                      entitlementFailed: _entFailCount > 0,
                       resetStatus: _resetStatusCache,
                       onUseReset: _useReset,
+                      resetUseInFlight: _resetUseInFlight,
                       cachedBreakdown: _lastBreakdown[_sessionId ?? ''],
                       onCompact:
                           _sessionId != null &&
                               (state != null || _cachePreview != null)
-                          ? () => _sendCompact(AppStateScope.of(context))
+                          ? () => _confirmAndSendCompact(AppStateScope.of(context))
                           : null,
                       // ① 上下文组成下钻（早前批次）：只读会话也可看。
                       onDrillDown: _sessionId != null
@@ -5776,52 +6941,89 @@ class _ConversationPageState extends State<ConversationPage> {
                 );
               },
             ),
-          // 信息条（用户 2026-10-17 设计定稿二）：上下文用量+模式紧凑左组，
-
-          // 模型/思考/状态开关在输入卡内——各归其位，无大片空白。
-
-          // 2026-10-22：数据源兼容缓存预渲（订阅种子到达前的打开瞬间
-
-          // 信息条常驻，不闪没；视觉验收 工装同路径）。
+          // 输入侧状态胶囊区（2026-12-08 用户拍板）：上下文容量、最新
+          // 文件改动、权限／计划同排。文件改动与缓存预渲仍使用同一份
+          // 状态源，点开继续复用既有审查弹层；消息流每轮改动卡不受影响。
           if (state != null || _cachePreview != null)
-            InfoRow(
-              state: state ?? _cachePreview!,
-
-              sessionId: _sessionId,
-
-              modeLabel: _modeLabelOf(effState),
-
-              modeIcon: switch (_effectiveModeOf(effState)) {
-                // 官方图标映射 display.tsx:252-275：yolo=ShieldAlert、
-
-                // build=Hand、edit/guarded=ShieldCheck。
-                'yolo' => Icons.gpp_maybe_outlined,
-
-                'edit' || 'guarded' => Icons.verified_user_outlined,
-
-                _ => Icons.front_hand_outlined,
+            Builder(
+              key: const ValueKey('input-status-capsules'),
+              builder: (_) {
+                final changesState = _latestFileChangesSource(state);
+                final latest = resolveLatestFileChanges(
+                  changesState?.latestFileChanges,
+                );
+                final statusState = effState ?? _cachePreview!;
+                final goal = buildGoalStatusProjection(statusState.goal);
+                final todo = buildTodoStatusProjection(statusState.plan);
+                final activity = buildActivityStatusProjection(statusState);
+                return InfoRow(
+                  state: statusState,
+                  fileChanges: latest == null
+                      ? null
+                      : (
+                          files: latest.files,
+                          additions: latest.additions,
+                          deletions: latest.deletions,
+                          reverted: latest.reverted,
+                          discontinuous: latest.discontinuous,
+                        ),
+                  goal: goal,
+                  todo: todo,
+                  activity: activity,
+                  onGoalTap: goal == null || _sessionId == null
+                      ? null
+                      : () => unawaited(
+                          showGoalStatusSheet(
+                            context,
+                            state: statusState,
+                            sessionId: _sessionId!,
+                            readOnly: widget.readOnly,
+                          ),
+                        ),
+                  onTodoTap: todo == null
+                      ? null
+                      : () => unawaited(
+                          showTodoStatusSheet(context, state: statusState),
+                        ),
+                  onActivityTap: !activity.isVisible || _sessionId == null
+                      ? null
+                      : () => unawaited(
+                          showActivityStatusSheet(
+                            context,
+                            state: statusState,
+                            readOnly: widget.readOnly,
+                            onOpenItem: _openActivityItem,
+                            onCancelItem:
+                                widget.readOnly ||
+                                    state == null ||
+                                    AppStateScope.of(context).phase !=
+                                        LinkPhase.online
+                                ? null
+                                : _cancelActivityItem,
+                            onOpenSubagentDirectory: () =>
+                                showSubagentListSheet(
+                                  context,
+                                  sessionId: _sessionId!,
+                                  openSession: _openConversationSession,
+                                ),
+                            onOpenWorkflowDirectory: () =>
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => WorkflowRunsPage(
+                                      sessionId: _sessionId!,
+                                    ),
+                                  ),
+                                ),
+                          ),
+                        ),
+                  onContextTap: _toggleUsageCard,
+                  onFileChangesTap: latest == null || changesState == null
+                      ? null
+                      : () => unawaited(
+                          _openLatestFileChangesSheet(changesState),
+                        ),
+                );
               },
-
-              // 完全访问=warning 橙（官方 yolo 选中→text-warning #ff8a30，
-
-              // 用户截图实锤）；自主=icon-blue 同官方。
-              modeIconColor: switch (_effectiveModeOf(effState)) {
-                'yolo' => context.colors.warning,
-
-                'guarded' => context.colors.brandAccent,
-
-                _ => context.colors.foreground,
-              },
-
-              modeLabelColor: _effectiveModeOf(effState) == 'yolo'
-                  ? context.colors.warning
-                  : null,
-
-              modePending: _pendingMode != null,
-
-              planEnabled: _planEnabledOf(effState),
-
-              onModeTap: () => _showModeSheet(effState),
             ),
 
           // ── 状态托盘（status-tray-1109，用户拍板）：输入侧状态合并
@@ -6032,6 +7234,20 @@ class _ConversationPageState extends State<ConversationPage> {
                           unawaited(_sendText(text, clearInput: false));
                         },
                       ),
+              modeLabel: _modeLabelOf(effState),
+              modeIcon: switch (_effectiveModeOf(effState)) {
+                'yolo' => Icons.gpp_maybe_outlined,
+                'edit' || 'guarded' => Icons.verified_user_outlined,
+                _ => Icons.front_hand_outlined,
+              },
+              modeIconColor: switch (_effectiveModeOf(effState)) {
+                'yolo' => context.colors.warning,
+                'guarded' => context.colors.brandAccent,
+                _ => context.colors.foreground,
+              },
+              modePending: _pendingMode != null || _pendingPlan != null,
+              planEnabled: _planEnabledOf(effState),
+              onModeTap: () => _showModeSheet(effState),
               onVoice: voiceRecognitionAvailable ? _startVoiceInput : null,
               statusColor: _statusDotColor(context),
               statusProgress: _contextUsageProgress(effState),
@@ -6044,6 +7260,7 @@ class _ConversationPageState extends State<ConversationPage> {
                       onRetry: _retryAttachment,
                       onAnnotate: _annotateAttachmentById,
                     ),
+              hasAttachments: _pendingAtts.isNotEmpty,
             ),
         ],
       ),
@@ -6182,38 +7399,51 @@ class _ConversationPageState extends State<ConversationPage> {
       );
     }
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const CircularProgressIndicator(strokeWidth: 2),
-          const SizedBox(height: 12),
-          Text(
-            _error ?? '正在载入对话历史…',
-            style: TextStyle(
-              color: _error == null
-                  ? context.colors.foregroundSubtle
-                  : context.colors.destructive,
-              fontSize: AppType.uiCaption,
+      child: Padding(
+        // 文案左右留白（工作区被桌面拒绝打开批目检）：长原因此前顶满
+        // 屏宽——375dp 中文一行贴两侧边缘、320dp 放大字英文副文案两头
+        // 切边；副文案折行时与上方原因同居中。
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 错误态只留原因与重试：转圈和「首次唤醒」会让用户以为还在等。
+            if (_error == null) ...[
+              const CircularProgressIndicator(strokeWidth: 2),
+              const SizedBox(height: 12),
+            ],
+            Text(
+              _error ?? '正在载入对话历史…',
+              translate: _error == null,
+              style: TextStyle(
+                color: _error == null
+                    ? context.colors.foregroundSubtle
+                    : context.colors.destructive,
+                fontSize: AppType.uiCaption,
+              ),
+              textAlign: TextAlign.center,
             ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 4),
-          Text(
-            _waitingWorkspace ? '正在打开工作区…' : '首次打开需要唤醒会话，可能要等一会',
-            style: TextStyle(
-              color: context.colors.foregroundSubtlest,
-              fontSize: AppType.uiXs,
-            ),
-          ),
-          if (_error != null) ...[
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              onPressed: _retrySubscribe,
-              icon: const Icon(Icons.refresh, size: 16),
-              label: const Text('重试'),
-            ),
+            if (_error == null) ...[
+              const SizedBox(height: 4),
+              Text(
+                _waitingWorkspace ? '正在打开工作区…' : '首次打开需要唤醒会话，可能要等一会',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: context.colors.foregroundSubtlest,
+                  fontSize: AppType.uiXs,
+                ),
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _retrySubscribe,
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text('重试'),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -6223,12 +7453,24 @@ class _ConversationPageState extends State<ConversationPage> {
   @visibleForTesting
   Future<bool> debugSendTextForTest(String text) => _sendText(text);
 
+  /// 测试缝：模型弹层 onDraftModel 的等价接线——挂起选型后立即按新套餐
+  /// 刷新额度（页面级断言「挂起选择进入额度请求」）。
+  @visibleForTesting
+  void debugDraftModelForTest(String provider, String model) {
+    setState(() {
+      _pendingModelProvider = provider;
+      _pendingModelId = model;
+    });
+    _refreshEntitlementForPlanChange();
+  }
+
   void _retrySubscribe() {
     final sessionId = _sessionId;
     if (sessionId == null) return;
     setState(() {
       _error = null;
       _syncError = null;
+      _workspaceWaitFailed = false;
     });
     _subscribe(sessionId);
   }
@@ -6279,6 +7521,8 @@ class _ConversationPageState extends State<ConversationPage> {
     return parts.isEmpty ? path : parts.last;
   }
 
+  final AssistantPdfPreviewCache _assistantPdfPreviewCache =
+      AssistantPdfPreviewCache();
   List<ChatItem> _cachedChatItems = const [];
   List<Map<String, dynamic>> _cachedRowsRef = const [];
   int _cachedDataVersion = -1;
@@ -6328,11 +7572,15 @@ class _ConversationPageState extends State<ConversationPage> {
         // 裁剪 ViewStore 页面级 Map（只增不减=长会话单调驻留）；行数
         // 增长不裁（流式常态）。
         if (state.rows.length < _lastRowCount) {
+          final protectedRowId = intOf(state.latestFileChanges?['rowId']);
           _viewStore.pruneAfterRowShrink(
             state.rows,
             liveKeys: {
               for (var i = 0; i < items.length; i++) chatItemKey(items[i], i),
             },
+            protectedRowIds: protectedRowId == null
+                ? const {}
+                : {protectedRowId},
           );
         }
         _lastRowCount = state.rows.length;
@@ -6472,7 +7720,7 @@ class _ConversationPageState extends State<ConversationPage> {
                 _lastTurnHeaderId = intOf(item.work.header?['rowId']);
               }
               // 轮距（对抗审查收敛项 2026-10-22 对位官方 56=pt-14）：
-              // 候选 15 验收 用户拍板紧凑优先——轮顶 56→28（手机档
+              // 紧凑优先——轮顶 56→28（手机档
               // 减半；轮内首条 20/条目间 16 不变）。官方节奏在手机长会话
               // 里观感过松（真机实测轮间 ≈84dp 起步）。
               final startsTurn = item is UserItem;
@@ -6519,6 +7767,10 @@ class _ConversationPageState extends State<ConversationPage> {
                 TurnBarItem() => TurnBar(
                   workflowRuns: state.workflowRunsList,
                   sessionId: _sessionId,
+                  pdfPreviewCache: _assistantPdfPreviewCache,
+                  workspacePath:
+                      '${app.activeWorkspace?['workspacePath'] ?? ''}',
+                  logEpoch: state.logEpoch ?? '',
                   work: item.work,
                   showTools: app.uiPrefs.showToolCalls,
                   firstSeenOf: _firstSeenOf,
@@ -6557,6 +7809,8 @@ class _ConversationPageState extends State<ConversationPage> {
                   tailCopyText: item.tailCopyText,
                   openByCard: _fileCardOpen,
                   itemsByCard: _fileCardItems,
+                  fingerprintsByCard: _fileCardFingerprints,
+                  logEpoch: _sub?.state.logEpoch,
                   openSession: _openConversationSession,
                 ),
                 // 标记行渲染收敛 TimelineMarkerDivider
@@ -6591,24 +7845,80 @@ class _ConversationPageState extends State<ConversationPage> {
   }
 }
 
+/// 派生 provider 逐档重查的顺序（账号的当前套餐只可能是其中一档）。
+const _planKindProbeOrder = [
+  planKindStart,
+  planKindTeam,
+  planKindIndividual,
+];
+
+/// 这份额度响应是不是「账号的当前套餐不是这一档」。
+bool _entitlementNotConfigured(Map<String, dynamic>? snapshot) =>
+    '${snapshot?['unavailableReason'] ?? ''}'.trim() == 'not_configured';
+
+/// provider id 去空白；空串视作「没有 provider」（与「自定义 API」区分）。
+String? _nonEmptyProviderId(String? value) {
+  final id = (value ?? '').trim();
+  return id.isEmpty ? null : id;
+}
+
+/// 内置账号 provider（`account:{zai|bigmodel}-…`）：只有它们才有套餐
+/// 额度可言——闲时/高速卡的派生档位也只对它们成立。
+bool _isAccountProviderId(String providerId) =>
+    providerId.startsWith('account:');
+
+/// 一次额度取数的作用域（一次 build 只解析一份，守卫与卡片共用）。
+class _EntPlanScope {
+  const _EntPlanScope({
+    required this.providerId,
+    required this.family,
+    required this.planKind,
+    this.derived = false,
+    this.providerKey,
+  });
+
+  /// 这次要查的 provider（`account:{family}-{planKind}`）。
+  final String providerId;
+
+  /// 账号家族（zai / bigmodel）。
+  final String family;
+
+  /// 卡片要用的档位；null＝当前模型不在套餐 provider 上（自定义 API，
+  /// 拿不到额度也不出声）。
+  final String? planKind;
+
+  /// 派生 provider（闲时/高速卡）：档位从 id 认不出，请求回
+  /// `not_configured` 时换同家族的下一档重查。
+  final bool derived;
+
+  /// 认出家族/派生档位的 provider id（派生档位解析结果的归属键）。
+  final String? providerKey;
+}
+
+/// 账号家族（zai / bigmodel），与 [inferEntPlanKind] 同一条优先级链。
+String inferEntFamily({
+  String? currentProvider,
+  String? draftProvider,
+  Iterable<String> allProviders = const [],
+}) =>
+    inferPlanFamily(
+      currentProvider: currentProvider,
+      draftProvider: draftProvider,
+      allProviders: allProviders,
+    ) ??
+    'bigmodel';
+
 String inferEntPlanKind({
   String? currentProvider,
   String? draftProvider,
   Iterable<String> allProviders = const [],
-}) {
-  if (currentProvider != null && currentProvider.isNotEmpty) {
-    return currentProvider.contains('start-plan')
-        ? 'start-plan'
-        : 'individual-coding-plan';
-  }
-  if (draftProvider != null && draftProvider.contains('start-plan')) {
-    return 'start-plan';
-  }
-  for (final p in allProviders) {
-    if (p.contains('start-plan')) return 'start-plan';
-  }
-  return 'individual-coding-plan';
-}
+}) =>
+    inferPlanKind(
+      currentProvider: currentProvider,
+      draftProvider: draftProvider,
+      allProviders: allProviders,
+    ) ??
+    planKindIndividual;
 
 /// 顶栏动作按钮紧凑规格（真机反馈 2026-11-13 验收：四图标 48dp 默认
 /// 盒+默认 padding 的视觉空隙「占的空间较大」，标题/分支/项目几乎显
@@ -6696,7 +8006,7 @@ final class _PickedXFile extends PlatformFile {
   }
 }
 
-/// 收集产物完成直达提示条（pdf-preview-collect-1）：与 QuotaBanner 同形制，
+/// 收集产物完成直达提示条：与 QuotaBanner 同形制，
 /// 轻量化展示产物已就绪并提供一键直入运行详情页，不污染聊天记录。
 class _CollectArtifactsReadyBanner extends StatelessWidget {
   final int artifactCount;
@@ -6762,4 +8072,292 @@ class _CollectArtifactsReadyBanner extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 独立托管编辑弹窗的 TextEditingController 生命周期，避免在弹窗
+/// 退场动画尚未结束、随后的二次确认弹窗触发 Overlay 重建时踩中已释放的
+/// controller。
+class _EditUserQueryDialog extends StatefulWidget {
+  final String original;
+  final bool canRewindFiles;
+
+  const _EditUserQueryDialog({
+    required this.original,
+    required this.canRewindFiles,
+  });
+
+  @override
+  State<_EditUserQueryDialog> createState() => _EditUserQueryDialogState();
+}
+
+class _EditUserQueryDialogState extends State<_EditUserQueryDialog> {
+  late final TextEditingController _controller;
+  bool _rewindFiles = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.original);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return AlertDialog(
+      backgroundColor: c.card,
+      surfaceTintColor: Colors.transparent,
+      title: const Text('编辑消息'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '重发后，这条消息之后的所有回复将被丢弃并重新生成。',
+              style: TextStyle(
+                fontSize: AppType.uiCaption,
+                color: c.warning,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _controller,
+              minLines: 2,
+              maxLines: 4,
+              autofocus: true,
+              style: const TextStyle(fontSize: AppType.mobileInputSafe),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: c.background,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  borderSide: BorderSide(color: c.border),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  borderSide: BorderSide(color: c.border),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  borderSide: BorderSide(color: c.brandAccent, width: 1.2),
+                ),
+              ),
+            ),
+            if (widget.canRewindFiles) ...[
+              const SizedBox(height: 12),
+              InkWell(
+                key: const ValueKey('edit-rewind-files-toggle'),
+                borderRadius: BorderRadius.circular(AppRadius.sm),
+                onTap: () => setState(() => _rewindFiles = !_rewindFiles),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: Checkbox(
+                          value: _rewindFiles,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          visualDensity: VisualDensity.compact,
+                          onChanged: (v) =>
+                              setState(() => _rewindFiles = v ?? false),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '同时回退此轮之后的文件改动',
+                              style: TextStyle(
+                                fontSize: AppType.uiCaption,
+                                fontWeight: FontWeight.w500,
+                                color: c.foreground,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _rewindFiles
+                                  ? '已开启：确认后将同时还原此轮之后由 AI 修改的文件'
+                                  : '默认关闭（仅重置对话并保留当前文件）',
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                color: _rewindFiles
+                                    ? c.warning
+                                    : c.foregroundSubtle,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, (
+            text: _controller.text.trim(),
+            rewindFiles: _rewindFiles,
+          )),
+          child: const Text('重发'),
+        ),
+      ],
+    );
+  }
+}
+
+/// （4.1.2 `editUserQuery` 文件回退能力判定）：严格对齐官方 4.1.2
+/// 渲染器与服务端门控——仅 `userInput`、非运行中、工作区允许 `rewindFiles`、
+/// 非 `fork` 编辑、且同 `turnId` 的 `turnHeader` 处于非运行且
+/// `fileChanges.files > 0 && state == 'active'` 且 `actions.canRewindFiles == true`
+/// 时允许展示文件回退选项（兼容直接挂在目标行 `actions` 上的无头形态）。
+bool canRewindFilesForUserRow(
+  Map<String, dynamic> row,
+  List<Map<String, dynamic>> rows, {
+  bool isRunning = false,
+  Map<String, dynamic>? availability,
+}) {
+  if (isRunning) return false;
+  if ('${row['kind'] ?? ''}' != 'userInput') return false;
+  final rewindAvail = mapOf(availability?['rewindFiles']);
+  if (rewindAvail != null && rewindAvail['allowed'] == false) return false;
+  final rActions = mapOf(row['actions']);
+  if (rActions?['canEdit'] != true) return false;
+  if ('${rActions?['editDisposition'] ?? ''}' == 'fork') return false;
+  final turnId = '${row['turnId'] ?? ''}'.trim();
+  Map<String, dynamic>? header;
+  if (turnId.isNotEmpty) {
+    for (final r in rows) {
+      if (r['kind'] == 'turnHeader' && '${r['turnId'] ?? ''}'.trim() == turnId) {
+        header = r;
+        break;
+      }
+    }
+  }
+  if (header != null) {
+    if ('${header['state'] ?? ''}' == 'running') return false;
+    final fc = mapOf(header['fileChanges']);
+    if (fc == null) return false;
+    if (intOrZero(fc['files']) <= 0) return false;
+    if ('${fc['state'] ?? ''}' != 'active') return false;
+    final hActions = mapOf(header['actions']);
+    return hActions?['canRewindFiles'] == true;
+  }
+  return rActions?['canRewindFiles'] == true;
+}
+
+/// `editUserQuery` 返回 `disposition == 'blocked'` 时的原因人话映射。
+String editRewindBlockedReasonText(String reasonCode) {
+  switch (reasonCode) {
+    case 'guard.workspaceRewindUnsafeFiles':
+      return '部分文件已被外部修改或无法安全还原，未写入任何文件，对话也尚未裁剪。';
+    case 'guard.workspaceRewindIgnoredFiles':
+      return '部分文件改动属于已忽略范围（如命令行直接修改），无法自动回退，未写入任何文件，对话也尚未裁剪。';
+    case 'guard.workspaceRewindUnavailable':
+      return '当前没有可安全回退的文件改动，对话尚未裁剪。';
+    case 'guard.workspaceRewindApplyConflict':
+      return '回退过程中检测到文件状态冲突，未修改对话。';
+    default:
+      return '无法安全回退文件改动，对话尚未裁剪。';
+  }
+}
+
+/// 从 `preview` 提取受阻文件数量与示例路径（最多展示 6 条防弹窗撑爆）。
+({String countSummary, List<String> paths, int moreCount})
+buildEditRewindBlockedSummary(Map<String, dynamic>? preview) {
+  if (preview == null) {
+    return (countSummary: '', paths: const [], moreCount: 0);
+  }
+  final unsafe = listOf(preview['unsafeFiles']) ?? const [];
+  final ignored = listOf(preview['ignoredFiles']) ?? const [];
+  final safe = listOf(preview['safeFiles']) ?? const [];
+  final parts = <String>[
+    if (unsafe.isNotEmpty) '${tr('不能安全回退')} (${unsafe.length})',
+    if (ignored.isNotEmpty) '${tr('已忽略')} (${ignored.length})',
+    if (safe.isNotEmpty) '${tr('可安全回退')} (${safe.length})',
+  ];
+  final allPaths = <String>[];
+  for (final group in [unsafe, ignored]) {
+    for (final item in group) {
+      if (item is Map) {
+        final p = '${item['path'] ?? ''}'.trim();
+        if (p.isNotEmpty) allPaths.add(p);
+      } else if (item is String && item.trim().isNotEmpty) {
+        allPaths.add(item.trim());
+      }
+    }
+  }
+  const limit = 6;
+  final shown = allPaths.take(limit).toList();
+  final more = allPaths.length > limit ? allPaths.length - limit : 0;
+  return (countSummary: parts.join(' · '), paths: shown, moreCount: more);
+}
+
+/// （4.1.2 `latestFileChanges`）单源投影视图模型。
+class LatestFileChangesProjection {
+  final Map<String, dynamic> header;
+  final Map<String, dynamic> fileChanges;
+  final int files;
+  final int additions;
+  final int deletions;
+  final bool reverted;
+  final bool discontinuous;
+  final int? version;
+
+  const LatestFileChangesProjection({
+    required this.header,
+    required this.fileChanges,
+    required this.files,
+    required this.additions,
+    required this.deletions,
+    required this.reverted,
+    required this.discontinuous,
+    this.version,
+  });
+}
+
+/// 解析快照/增量顶层 `latestFileChanges`；null、缺字段或 files<=0 返回 null。
+LatestFileChangesProjection? resolveLatestFileChanges(
+  Map<String, dynamic>? header,
+) {
+  if (header == null) return null;
+  final fc = mapOf(header['fileChanges']);
+  if (fc == null) return null;
+  final files = intOrZero(fc['files']);
+  if (files <= 0) return null;
+  return LatestFileChangesProjection(
+    header: header,
+    fileChanges: fc,
+    files: files,
+    additions: intOrZero(fc['additions']),
+    deletions: intOrZero(fc['deletions']),
+    reverted: '${fc['state'] ?? 'active'}' == 'reverted',
+    discontinuous: fc['discontinuous'] == true,
+    version: intOf(fc['version']),
+  );
 }

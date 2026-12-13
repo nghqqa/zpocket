@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zpocket/state/account_store.dart';
 import 'package:zpocket/state/computer_stack.dart';
+import 'package:zpocket/state/desktop_target.dart';
 import 'package:zpocket/state/device_stack_registry.dart';
 import 'package:zpocket/state/link_phase.dart';
 import 'package:zpocket/state/profile_store.dart';
@@ -47,6 +48,20 @@ class _MemoryProfiles extends ProfileStore {
   Future<void> setActiveDeviceSid(String? deviceSid) async {
     active = deviceSid;
   }
+
+  @override
+  Future<DeviceProfile> retargetProfile(
+    String oldDeviceSid,
+    DeviceProfile profile,
+  ) async {
+    items = [
+      for (final p in items)
+        if (p.deviceSid != oldDeviceSid && p.deviceSid != profile.deviceSid) p,
+      profile,
+    ];
+    if (active == oldDeviceSid) active = profile.deviceSid;
+    return profile;
+  }
 }
 
 class _FakeAccounts extends AccountStore {
@@ -58,6 +73,11 @@ class _FakeAccounts extends AccountStore {
 
   @override
   Future<String?> get lastUsedAccountId async => lastUsed;
+
+  @override
+  Future<void> setLastUsed(String accountId) async {
+    lastUsed = accountId;
+  }
 
   @override
   Future<String?> readJwtFor(String? accountId) async => tokens[accountId];
@@ -166,6 +186,37 @@ void main() {
     await h.registry.activate(_profile('sid-invalid', invalid: true));
     expect(h.created, hasLength(1));
     expect(h.registry.activeProfile?.invalid, isTrue);
+    h.registry.dispose();
+  });
+
+
+  // 「当前账号」指针与「当前电脑」要么一起走、要么都不动：
+  // 激活与改指收尾都经 _syncCurrentAccount 把指针同步到档案归属账号。
+  test('激活与改指后当前账号指针跟随档案归属（真实注册表）', () async {
+    final h = _Harness([
+      _profile('sid-a', accountId: 'acc-a'),
+      _profile('sid-b', accountId: 'acc-b'),
+    ]);
+    h.accounts.lastUsed = 'acc-x';
+    await h.registry.activate(_profile('sid-a', accountId: 'acc-a'));
+    expect(h.accounts.lastUsed, 'acc-a',
+        reason: '激活收尾同步：当前电脑绑哪个账号，指针就是哪个');
+
+    const target = DesktopTarget(
+      kind: DesktopTargetKind.movedToAccount,
+      accountId: 'acc-b',
+      accountLabel: '公司号',
+      deviceSid: 'sid-a-new',
+      accountIds: ['acc-b'],
+    );
+    final ok = await h.registry.reconnectProfileToTarget(
+      _profile('sid-a', accountId: 'acc-a'),
+      target,
+    );
+    expect(ok, isTrue);
+    expect(h.registry.activeProfile?.deviceSid, 'sid-a-new');
+    expect(h.accounts.lastUsed, 'acc-b',
+        reason: '改指成功＝当前电脑已属于目标账号，账号指针必须一起走');
     h.registry.dispose();
   });
 
@@ -303,7 +354,7 @@ void main() {
     );
   });
 
-  test('删活跃账号（审查 H1/H2 红绿）：无其他账号档案→活跃指针与持久 sid 显式收尾', () async {
+  test('删活跃账号：无其他账号档案→活跃指针与持久 sid 显式收尾', () async {
     final h = _Harness([_profile('sid-a1', accountId: 'acc-a')]);
     final a1 = _FrozenStack(_profile('sid-a1', accountId: 'acc-a'));
     h.registry.debugRegisterStackForTest(a1);
@@ -476,7 +527,7 @@ void main() {
     h.registry.dispose();
   });
 
-  test('换账号重扫同一电脑需确认：已绑定且账号将变 → AccountRebindRequired（批2）',
+  test('换账号重扫同一电脑需确认：已绑定且账号将变 → AccountRebindRequired',
       () async {
     final h = _Harness([_profile('sid-rebind', accountId: 'acc-old')]);
     h.accounts.lastUsed = 'acc-new';

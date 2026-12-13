@@ -330,9 +330,9 @@ void main() {
       findsNothing,
     );
     expect(
-      find.text('继承默认'),
+      find.text('默认（自动匹配）'),
       findsOneWidget,
-      reason: '展开行的模型下拉显示继承默认（未覆盖态）',
+      reason: '展开的内置行模型下拉默认态显示「默认（自动匹配）」（插件行维持「继承默认」）',
     );
 
     await _pickModel(
@@ -375,11 +375,12 @@ void main() {
         .firstWhere((c) => c.$1 == 'setPluginAgentModelOverride');
     expect(pluginCall.$2['agentId'], 'plugin:demo:helper');
 
-    // 思考档：有模型基后可选，随 options.reasoningLevel 下发。
+    // 思考档：有模型基后可选，菜单出中文档名（载荷仍下发原始枚举值），
+    // 随 options.reasoningLevel 下发。
     await _pick(
       tester,
       const ValueKey('override-thought-plugin:demo:helper'),
-      'high',
+      '高',
     );
     final thoughtCall = channel.calls.last;
     expect(thoughtCall.$2['modelSelection']['options'], {

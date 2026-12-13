@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart' hide Text;
+import '../core/coding_plan_credits.dart';
 import '../core/localized_text.dart';
+import '../core/payload_guard.dart';
 
 import '../core/theme.dart';
 
@@ -23,6 +25,8 @@ import '../core/theme.dart';
 ///   有效（bucketId 非空+周期有限，官方 bucketReminderKey），0<比例≤10%
 ///   （sessionQuotaBannerState.ts:243-253）。
 
+enum QuotaBannerKind { startPlan, personalLow, personalExhausted, personalCredits }
+
 class QuotaBannerState {
   final bool exhausted;
   final String bucketId;
@@ -31,6 +35,10 @@ class QuotaBannerState {
   final double ratio; // 低额度桶的剩余比例（exhausted 时无意义）
   final int? reminderExpiresAt; // 去重到期=min(periodEnd, nextResetTime)，快照时间毫秒
   final int? referenceTime; // 与桶有效性一致的快照时间——去重判据不信任设备时钟
+  final QuotaBannerKind kind;
+  final double? personalRemainingPercent;
+  final bool showCreditsCopy;
+  final String? periodKey;
 
   const QuotaBannerState({
     required this.exhausted,
@@ -40,10 +48,17 @@ class QuotaBannerState {
     this.ratio = 0,
     this.reminderExpiresAt,
     this.referenceTime,
+    this.kind = QuotaBannerKind.startPlan,
+    this.personalRemainingPercent,
+    this.showCreditsCopy = false,
+    this.periodKey,
   });
 
   /// 官方 reminderKey=[bucketId, periodStart, periodEnd]（去重键）。
-  String get reminderKey => '$bucketId/$periodStart/$periodEnd';
+  String get reminderKey =>
+      kind == QuotaBannerKind.startPlan
+      ? '$bucketId/$periodStart/$periodEnd'
+      : (periodKey ?? '${kind.name}/$personalRemainingPercent');
 }
 
 /// 官方 BUILTIN_MODEL_PROVIDER_IDS 的 Start Plan 两家
@@ -191,6 +206,111 @@ QuotaBannerState? buildQuotaBannerState(
   return null;
 }
 
+const Set<String> _individualProviderIds = {
+  'account:zai-individual-coding-plan',
+  'account:bigmodel-individual-coding-plan',
+};
+
+Map<String, dynamic>? _personalQuotaLimit(
+  Map<String, dynamic>? snapshot, {
+  required int unit,
+  int? number,
+}) {
+  final quota = snapshot?['quota'];
+  final limits = quota is Map ? quota['limits'] : null;
+  if (limits is! List) return null;
+  for (final raw in limits) {
+    if (raw is! Map) continue;
+    if ('${raw['type']}' != 'TOKENS_LIMIT') continue;
+    if (intOf(raw['unit']) != unit) continue;
+    if (number != null && intOf(raw['number']) != number) continue;
+    return raw.cast<String, dynamic>();
+  }
+  return null;
+}
+
+double? _personalRemaining(Map<String, dynamic>? limit) {
+  final used = numOf(limit?['percentage']);
+  if (used == null) return null;
+  return (100 - used).clamp(0.0, 100.0).toDouble();
+}
+
+/// 官方 4.2.0 sessionQuotaBannerState 的个人套餐三分支。只有当前会话的
+/// provider 与快照一致、账号有效且不是团队档时才出横幅；余额未知时不接管
+/// 服务端原文，不误报「已耗尽」。
+QuotaBannerState? buildPersonalQuotaBannerState(
+  Map<String, dynamic>? snapshot, {
+  String? activeProviderId,
+  Map<String, dynamic>? credits,
+  bool creditsRolloutEnabled = false,
+  String? creditsScope,
+  String? serverProviderLimitedBusinessCode,
+  bool personalConcurrentLimited = false,
+}) {
+  final active = (activeProviderId ?? '').trim();
+  if (!_individualProviderIds.contains(active) ||
+      personalConcurrentLimited ||
+      !codingPlanCreditsEligible(snapshot)) {
+    return null;
+  }
+  final provider = snapshot?['provider'];
+  if (provider is! Map || '${provider['id']}' != active) return null;
+
+  final fiveHour = _personalQuotaLimit(snapshot, unit: 3, number: 5);
+  final weekly = _personalQuotaLimit(snapshot, unit: 6);
+  final balance = creditsRolloutEnabled
+      ? codingPlanCreditsBalance(credits)
+      : null;
+  final balanceKnown = balance != null;
+  final quotaError =
+      balanceKnown &&
+      (serverProviderLimitedBusinessCode == '1308' ||
+          serverProviderLimitedBusinessCode == '1310');
+
+  final candidates = <({Map<String, dynamic>? limit, double remaining})>[];
+  for (final limit in [fiveHour, weekly]) {
+    final remaining = _personalRemaining(limit);
+    if (remaining != null && remaining <= 10) {
+      candidates.add((limit: limit, remaining: remaining));
+    }
+  }
+  candidates.sort((a, b) => a.remaining.compareTo(b.remaining));
+  final candidate = quotaError
+      ? (
+          limit: serverProviderLimitedBusinessCode == '1308' ? fiveHour : weekly,
+          remaining: 0.0,
+        )
+      : (candidates.isEmpty ? null : candidates.first);
+  if (candidate == null) return null;
+
+  final hasCredits = hasUsableCodingPlanCredits(
+    creditsRolloutEnabled ? credits : null,
+  );
+  final kind = candidate.remaining == 0
+      ? (hasCredits
+            ? QuotaBannerKind.personalCredits
+            : QuotaBannerKind.personalExhausted)
+      : QuotaBannerKind.personalLow;
+  final periodKey = [
+    creditsScope ?? active,
+    intOf(candidate.limit?['unit']),
+    candidate.limit?['nextResetTime'] ?? 'current',
+    candidate.remaining == 0 ? (hasCredits ? 'credits' : 'empty') : 'low',
+  ].join('/');
+
+  return QuotaBannerState(
+    exhausted: candidate.remaining == 0,
+    bucketId: '',
+    periodStart: 0,
+    periodEnd: 0,
+    ratio: candidate.remaining / 100,
+    kind: kind,
+    personalRemainingPercent: candidate.remaining,
+    showCreditsCopy: balanceKnown,
+    periodKey: periodKey,
+  );
+}
+
 /// 横幅本体：耗尽（红、不可关）/ 低额度（琥珀、可关，按官方按桶周期去重）。
 class QuotaBanner extends StatelessWidget {
   final QuotaBannerState state;
@@ -204,6 +324,27 @@ class QuotaBanner extends StatelessWidget {
     required this.onDismiss,
   });
 
+  String get _text {
+    final percent = (state.personalRemainingPercent ?? state.ratio * 100)
+        .round();
+    switch (state.kind) {
+      case QuotaBannerKind.personalLow:
+        return state.showCreditsCopy
+            ? '套餐额度剩余 $percent%，耗尽后自动使用加油包。'
+            : '套餐额度剩余 $percent%。';
+      case QuotaBannerKind.personalExhausted:
+        return state.showCreditsCopy
+            ? '套餐额度已耗尽，可加购、升级或等待重置。'
+            : '套餐额度已耗尽。';
+      case QuotaBannerKind.personalCredits:
+        return '套餐额度已耗尽，自动使用加油包，优先使用即将到期的。';
+      case QuotaBannerKind.startPlan:
+        return state.exhausted
+            ? '当前账户额度已用完——发送可能失败，升级或调整套餐后继续'
+            : '套餐额度剩余 $percent%（低额度提醒）';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!state.exhausted && dismissedKeys.contains(state.reminderKey)) {
@@ -211,10 +352,11 @@ class QuotaBanner extends StatelessWidget {
     }
     final destructive = state.exhausted;
     final color = destructive ? context.colors.destructive : context.colors.warning;
-    final percent = (state.ratio * 100).round();
     return Container(
       key: ValueKey(
-        destructive ? 'quota-banner-exhausted' : 'quota-banner-low',
+        state.kind == QuotaBannerKind.startPlan
+        ? (destructive ? 'quota-banner-exhausted' : 'quota-banner-low')
+        : 'quota-banner-${state.kind.name}',
       ),
       margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -233,20 +375,20 @@ class QuotaBanner extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              destructive
-                  ? '当前账户额度已用完——发送可能失败，升级或调整套餐后继续'
-                  : '套餐额度剩余 $percent%（低额度提醒）',
+              _text,
               style: TextStyle(
                 fontSize: AppType.uiCaption,
                 color: context.colors.foregroundSubtle,
               ),
             ),
           ),
-          if (!destructive)
-            // 批次4 触控目标（2026-10-19 审查）：15×15 裸 InkWell → IconButton
+          if (!destructive || state.kind != QuotaBannerKind.startPlan)
+            // 个人套餐耗尽也可关闭（官方 personal-* dismissible=true）；
+            // Start Plan 桶耗尽保持不可关。
+            // 触控目标：15×15 裸 InkWell → IconButton
             // （ripple+tooltip 无障碍标签）。
-            // 批次A（设计审计 6.3）：44→48——外层 tight SizedBox 会压掉
-            // IconButton 默认 48 最小盒（批次4 注释"自带最小交互尺寸"的认知
+            // 44→48——外层 tight SizedBox 会压掉
+            // IconButton 默认 48 最小盒（"自带最小交互尺寸"的认知
             // 只在不加 tight 约束时成立），去掉 tight 约束即恢复。
             IconButton(
               padding: EdgeInsets.zero,

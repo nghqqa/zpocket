@@ -84,7 +84,7 @@ void main() {
   });
 
   group('渲染数据准备', () {
-    test('F2：声明 key 但条目缺值——siteId@ordinal 身份不塌缩（红=旧互撞）',
+    test('声明 key 但条目缺值——siteId@ordinal 身份不塌缩（红=旧互撞）',
         () {
       final spec = parseDashboardSpec('table', {
         'columns': ['k', 'v'],
@@ -101,7 +101,7 @@ void main() {
       expect(rows[0], ['a', '1']);
     });
 
-    test('F2：数字 key 原样格式化（1.234 与 1.23 是两行，不合并）', () {
+    test('数字 key 原样格式化（1.234 与 1.23 是两行，不合并）', () {
       final spec = parseDashboardSpec('table', {
         'columns': ['k', 'v'],
         'key': 'k',
@@ -191,7 +191,7 @@ void main() {
     });
   });
 
-  testWidgets('F3：run 卡 toolCallId 联接（工具行 output 无结构化字段）',
+  testWidgets('run 卡 toolCallId 联接（工具行 output 无结构化字段）',
       (tester) async {
     tester.view.physicalSize = const Size(375, 806);
     tester.view.devicePixelRatio = 1.0;
@@ -235,7 +235,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('F3 补充：run 卡名称优先结构化 input（run 早期 inputText 未定稿）',
+  testWidgets('run 卡名称优先结构化 input（run 早期 inputText 未定稿）',
       (tester) async {
     tester.view.physicalSize = const Size(375, 806);
     tester.view.devicePixelRatio = 1.0;

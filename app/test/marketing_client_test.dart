@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zpocket/transport/marketing_client.dart';
 import 'package:zpocket/transport/relay_v2.dart' show RelayV2AuthRequired;
 
-/// 营销投放/领取客户端（marketing-claim-1）：loopback
+/// 营销投放/领取客户端：loopback
 /// HttpServer 钉协议契约——信封解析（官方 marketingTouch.ts zod 投影）、
 /// claim 数字字符串 code/终态码/文案位置、401/JWT 缺失、上报；3.19.0
 /// 部署版 captcha 接缝——captchaConfig 配置读取（失败关闭）、claim 双
@@ -289,7 +289,7 @@ void main() {
     );
   });
 
-  // ---------------- review-1：官方成功判据缺口（审查④高7）。
+  // ---------------- 官方成功判据缺口。
 
   test('claim 成功判据三缺档：code=0 但 data/plan 缺失或非对象一律失败', () async {
     final cases = <Map<String, dynamic>>[
@@ -352,7 +352,7 @@ void main() {
     expect(r3.terminal, isTrue);
   });
 
-  // ---------------- review-1：HTTP 状态核（审查①/④高4）。
+  // ---------------- HTTP 状态核。
 
   test('非 2xx 不读业务字段：403/500 带 code=0 体也按不可用失败', () async {
     final server = await _serve(
@@ -670,7 +670,7 @@ void main() {
     expect(hits, 0);
   });
 
-  // ------------- review-1：投放解析收紧（审查①M2/M3//、④中2）。
+  // ------------- 投放解析收紧。
 
   test('banner 两个非 close 按钮官方拒收；未知 action 类型整条丢弃', () async {
     final server = await _serve((req, body) {
@@ -733,7 +733,7 @@ void main() {
     });
     final snapshot = await api(server).touch();
     final d = snapshot.deliveries.single;
-    expect(d.buttonText, '立即领取', reason: '审查①H2：文案取 claim 按钮自身，不得取首个非 close');
+    expect(d.buttonText, '立即领取', reason: '审查发现：文案取 claim 按钮自身，不得取首个非 close');
     expect(d.claimPlanId, 'p-mixed');
   });
 
@@ -918,7 +918,7 @@ void main() {
     expect(versions, [MarketingApiClient.touchAppVersion, '1.0.7-test']);
     expect(
       MarketingApiClient.touchAppVersion,
-      '4.0.0',
+      '4.2.0',
       reason: '改值须经官方桌面版本复核（服务端按客户端版本门槛投放）',
     );
   });

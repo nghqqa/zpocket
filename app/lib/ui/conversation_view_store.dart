@@ -17,6 +17,7 @@ class ConversationViewStore {
   final seenRowKeys = <String>{};
   final fileCardOpen = <int, bool>{};
   final fileCardItems = <int, List<Map<String, dynamic>>>{};
+  final fileCardFingerprints = <int, String>{};
   final liveCollapsedByRow = <int, bool>{};
 
   Map<int, bool> toolOpenFor(String? sessionId) {
@@ -42,6 +43,7 @@ class ConversationViewStore {
   void pruneAfterRowShrink(
     List<Map<String, dynamic>> rows, {
     Set<String>? liveKeys,
+    Set<int> protectedRowIds = const {},
   }) {
     final liveRowIds = <int>{};
     for (final row in rows) {
@@ -50,15 +52,19 @@ class ConversationViewStore {
       final id = intOf(row['rowId']);
       if (id != null && id >= 0) liveRowIds.add(id);
     }
-    void pruneInt<K extends int>(Map<K, dynamic> map) {
-      if (map.length <= liveRowIds.length) return;
-      map.removeWhere((id, _) => !liveRowIds.contains(id));
+    void pruneInt<K extends int>(
+      Map<K, dynamic> map, {
+      Set<int> keep = const {},
+    }) {
+      if (map.isEmpty) return;
+      map.removeWhere((id, _) => !liveRowIds.contains(id) && !keep.contains(id));
     }
 
     pruneInt(reasoningFirstSeen);
     pruneInt(reasoningElapsedMs);
-    pruneInt(fileCardOpen);
-    pruneInt(fileCardItems);
+    pruneInt(fileCardOpen, keep: protectedRowIds);
+    pruneInt(fileCardItems, keep: protectedRowIds);
+    pruneInt(fileCardFingerprints, keep: protectedRowIds);
     // （批4）：liveCollapsedByRow 键是 base*1000+seg，不能按裸
     // rowId 裁——基行仍活着即保留其全部段键（键 ~/ 1000 == base）。
     if (liveCollapsedByRow.length > liveRowIds.length) {

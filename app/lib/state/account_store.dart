@@ -337,7 +337,7 @@ class AccountStore {
   Future<void> setLastUsed(String accountId) =>
       _serialized(() => _setLastUsedRaw(accountId)).then((_) => _notifyChanged());
 
-  /// 账号集合/当前账号变更回调（marketing-claim-review-1：AppState 接线
+  /// 账号集合/当前账号变更回调（早前批次：AppState 接线
   /// →营销控制器失效缓存立即重拉；设为 null 移除）。save/removeAccount
   /// 同样触发。调用方不得在回调里同步做重活。
   void Function(String? currentAccountId)? onChanged;

@@ -20,11 +20,12 @@ import 'dart:io';
 
 import 'external_quota.dart';
 import 'l10n.dart';
+import 'test_network_policy.dart';
 import 'usage_format.dart';
 
-/// 官方 Start Plan 余额直连端点（与桌面端 `zcodeEndpoint.ts:384` 一致）。
+/// 官方 Start Plan 余额直连端点（与桌面端 `zcodeEndpoint.ts:384` 一致；4.1.2/4.2.0 复核一致）。
 final Uri kOfficialStartPlanBalanceUri = Uri.parse(
-  'https://zcode.z.ai/api/v1/zcode-plan/billing/balance?app_version=4.0.0',
+  'https://zcode.z.ai/api/v1/zcode-plan/billing/balance?app_version=4.2.0',
 );
 
 /// 本地 Coding Plan 缓存最大保留账号数（防止异常场景无限增长）。
@@ -43,7 +44,8 @@ class CachedQuotaWindow {
   final double remainingPercent;
   final int? resetAtMs;
 
-  /// 图表调色板槽位（0=5h蓝 / 1=周绿 / 2=月工具紫 / 5=MCP青）。
+  /// 图表调色板槽位（0=5h蓝 / 1=周绿 / 2=月工具紫 / 4=MCP橙）。升级前
+  /// 落盘的旧缓存里 MCP 仍是 5=青，联网刷新一次即自愈。
   final int colorSlot;
 
   Map<String, dynamic> toJson() => {
@@ -159,6 +161,44 @@ String formatOfficialQuotaCacheAge(DateTime cachedAt, [DateTime? now]) {
   return '${tr('缓存于 ')}$age';
 }
 
+/// 模型名的展示写法（官方 quotaModelDisplayName.ts）：压缩空白；`GLM-5-turbo`
+/// 这类保留连字符、首段固定写作 GLM、turbo 写作 Turbo；其余把连字符与下划线
+/// 当空格，GLM/API/MCP/AI 大写，数字保留，别的词首字母大写。
+String _quotaModelDisplayName(String raw) {
+  final compact = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (compact.isEmpty) return '';
+  if (RegExp(r'^GLM-\S+$', caseSensitive: false).hasMatch(compact)) {
+    final parts = compact.split('-');
+    return [
+      for (var i = 0; i < parts.length; i++)
+        i == 0 ? 'GLM' : (parts[i].toLowerCase() == 'turbo' ? 'Turbo' : parts[i]),
+    ].join('-');
+  }
+  return compact
+      .replaceAll(RegExp(r'[_-]+'), ' ')
+      .split(' ')
+      .where((p) => p.isNotEmpty)
+      .map(
+        (p) => RegExp(
+          r'^(GLM|API|MCP|AI)$',
+          caseSensitive: false,
+        ).hasMatch(p)
+            ? p.toUpperCase()
+            : RegExp(r'^\d+(\.\d+)?$').hasMatch(p)
+            ? p
+            : '${p[0].toUpperCase()}${p.substring(1).toLowerCase()}',
+      )
+      .join(' ');
+}
+
+/// modelCode 的展示写法（官方 formatModelCode）：去掉 `model:` 前缀；
+/// `glm-5-turbo` 写作 `GLM-5Turbo`，其余大写。
+String _quotaModelCode(String raw) {
+  final normalized = raw.replaceFirst(RegExp(r'^model:', caseSensitive: false), '');
+  if (normalized.toLowerCase() == 'glm-5-turbo') return 'GLM-5Turbo';
+  return normalized.toUpperCase();
+}
+
 /// 解析官方 Start Plan 响应中的各额度桶（同时兼容桌面端 `getEntitlementSnapshot`
 /// 与本机直连 `OfficialStartPlanDirectClient` 返回的规范结构）。
 ///
@@ -200,6 +240,12 @@ extractStartPlanWindows(Map<String, dynamic>? ent) {
           limit.containsKey('bucketId') ||
           limit.containsKey('planId');
 
+      // 官方 getVisibleStartPlanLimits：总量（number ?? unit）与剩余都是 0 的
+      // 空桶不画。
+      final bucketTotal = _parseNum(limit['number']) ?? _parseNum(limit['unit']) ?? 0;
+      final bucketRemaining = _parseNum(limit['remaining']) ?? 0;
+      if (bucketTotal <= 0 && bucketRemaining <= 0) continue;
+
       // 1) 优先取显式 remainingPercent（直连解析产物）或 remaining / number 计算值
       double? pct;
       final explicitPct = limit['remainingPercent'];
@@ -222,26 +268,27 @@ extractStartPlanWindows(Map<String, dynamic>? ent) {
       }
       if (pct == null) continue;
 
-      // 2) 优先使用服务端面向用户的 show_name（usageDetails[0].displayName / label）
+      // 2) 标签（官方 formatLimitModels）：桶里全部模型名依次列出、用「 / 」
+      //    连接（同名去重）；一个都没有时用桶的 type。直连解析产物自带 label。
       String label = '';
       final directLabel = limit['label'];
       if (directLabel is String && directLabel.trim().isNotEmpty) {
         label = directLabel.trim();
       }
-      if (label.isEmpty && limit['usageDetails'] is List) {
-        for (final d in (limit['usageDetails'] as List)) {
-          if (d is! Map) continue;
-          final dn = d['displayName'];
-          if (dn is String && dn.trim().isNotEmpty) {
-            label = dn.trim();
-            break;
-          }
-          final mc = d['modelCode'];
-          if (mc is String && mc.trim().isNotEmpty) {
-            label = mc.trim();
-            break;
+      if (label.isEmpty) {
+        final names = <String>[];
+        if (limit['usageDetails'] is List) {
+          for (final d in (limit['usageDetails'] as List)) {
+            if (d is! Map) continue;
+            final dn = '${d['displayName'] ?? ''}'.trim();
+            final mc = '${d['modelCode'] ?? ''}'.trim();
+            final name = _quotaModelDisplayName(
+              dn.isNotEmpty ? dn : _quotaModelCode(mc),
+            );
+            if (name.isNotEmpty && !names.contains(name)) names.add(name);
           }
         }
+        label = names.isNotEmpty ? names.join(' / ') : type;
       }
       if (label.isEmpty) label = '剩余额度';
 
@@ -636,6 +683,11 @@ class OfficialStartPlanDirectClient {
     Uri uri,
     Map<String, String> headers,
   ) async {
+    // 测试环境默认传输只放行回环地址（按网络不可达失败，调用方归入「暂
+    // 不可用」）：测试不得带测试凭据访问官方服务。
+    if (!directOriginAllowedByDefault(uri)) {
+      throw const SocketException('测试环境默认传输不访问非回环地址');
+    }
     if (uri.scheme != 'https' || uri.host != 'zcode.z.ai') {
       throw const FormatException('invalid official start-plan uri');
     }

@@ -171,6 +171,24 @@ Map<String, dynamic>? projectForWorkspaceKey({
   return null;
 }
 
+/// 按工作区键反查可用于**意图升级**的项目：仅当该键正是某项目的主根
+/// 目录时返回该项目，否则 null。
+///
+/// 用途：按路径开桥被桌面以「目标工作区不在当前桌面窗口中」拒绝后，改带
+/// project intent 重开（桌面现场导航到该项目）。桌面按 intent 落到的是项目
+/// 主工作区——键不是主根（子目录/工作树标签页、多根项目的非主根）时升级
+/// 会开到别的目录，调用方等待的目标键永远对不上，不如不升级。
+Map<String, dynamic>? projectOwningWorkspaceKey(
+  List<Map<String, dynamic>> projects,
+  String key,
+) {
+  for (final p in projects) {
+    if ('${p['id'] ?? ''}'.trim().isEmpty) continue;
+    if (primaryRootOf(p) == key) return p;
+  }
+  return null;
+}
+
 /// project intent 的 ready 桥载荷 → activeWorkspace 条目（与
 /// workspace-list 条目同构；label 取项目名）。本地桥无 identity。
 Map<String, dynamic> workspaceFromBridgePayload(

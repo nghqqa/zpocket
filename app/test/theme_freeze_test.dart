@@ -25,7 +25,7 @@ void expectHex(Color actual, int expected, String name) {
 }
 
 void main() {
-  test('AppColors 浅色全套冻结快照（35 token）', () {
+  test('AppColors 浅色全套冻结快照（36 token）', () {
     expectHex(AppThemeSpec.light.colors.background, 0xFFF8F8F8, 'background');
     expectHex(AppThemeSpec.light.colors.header, 0xFFFFFFFF, 'header');
     expectHex(AppThemeSpec.light.colors.sidebar, 0xFFF0F0F0, 'sidebar');
@@ -51,6 +51,10 @@ void main() {
     expectHex(AppThemeSpec.light.colors.success, 0xFF15803D, 'success');
     expectHex(AppThemeSpec.light.colors.destructive, 0xFFC62828, 'destructive(视觉复核必修3 2026-11-07)');
     expectHex(AppThemeSpec.light.colors.warning, 0xFFB45309, 'warning');
+    // 连线图「当前电脑」卡的品牌蓝淡底上 warning
+    // 本尊 4.19:1——新增淡底专用档（既有值零变化，35→36）。
+    expectHex(AppThemeSpec.light.colors.warningOnTint, 0xFF92400E,
+        'warningOnTint(淡底上警示字)');
     expectHex(AppThemeSpec.light.colors.running, 0xFFB45309, 'running(=warning)');
     expectHex(AppThemeSpec.light.colors.linkBlue, 0xFF0B7FFF, 'linkBlue');
     expectHex(AppThemeSpec.light.colors.idleTask, 0xFF9E77ED, 'idleTask');
@@ -114,7 +118,7 @@ void main() {
     expect(md.offset, const Offset(0, 4));
   });
 
-  test('浅色终端/git 色板冻结（批1 新增数据层，接线消费前上闸——路A2 B-1）', () {
+  test('浅色终端/git 色板冻结（数据层接线消费前上闸）', () {
     final t = AppThemeSpec.light.terminal;
     expectHex(t.bg, 0xFFF8F8F8, 'terminal.bg');
     expectHex(t.fg, 0xFF262626, 'terminal.fg');

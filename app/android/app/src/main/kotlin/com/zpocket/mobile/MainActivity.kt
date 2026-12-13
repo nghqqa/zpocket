@@ -96,7 +96,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // 对抗审查 ④M2：不 setIntent 会导致系统重建（字体缩放等未覆盖
+        // 对抗审查发现：不 setIntent 会导致系统重建（字体缩放等未覆盖
         // configChanges 的变更）时 getIntent() 仍是旧 intent——过期的
         // 配对/快捷动作被重放。setIntent + readExtras 后即清 extras。
         setIntent(intent)
@@ -144,7 +144,7 @@ class MainActivity : FlutterActivity() {
             relayV2Origin = null
             accountJwt = null
         }
-        // ④M2：读完即清——防 Activity/引擎重建路径重放过期 extras
+        // 读完即清——防 Activity/引擎重建路径重放过期 extras
         // （recreate 路径手动 removeExtra 的既有防线推广到全部路径）。
         intent.removeExtra("pairing_url")
         intent.removeExtra("pairing_name")
@@ -154,7 +154,7 @@ class MainActivity : FlutterActivity() {
     // 应用锁（app-lock-1）：系统锁屏凭证验证的 onActivityResult 转发
     // （AppLockPlugin.requestSystemUnlock 的 pending result 在此收尾）。
     override fun onDestroy() {
-        // 对抗审查 ④M3：释放通道插件持有的 Activity 强引用与挂起 result
+        // 对抗审查发现：释放通道插件持有的 Activity 强引用与挂起 result
         // （进程因 FGS 常驻时静态单例的泄漏面）。
         AppLockPlugin.release()
         PdfRendererPlugin.closeForGeneration(pdfBindGeneration)
@@ -405,7 +405,7 @@ class MainActivity : FlutterActivity() {
                             result.error("io", e.message, null)
                         }
                     }
-                    // 对抗审查 ②：安装前校验 APK 文件本身的包名与官方签名
+                    // 对抗审查发现：安装前校验 APK 文件本身的包名与官方签名
                     // 指纹（SHA 只锚到 API 响应，这里锚到官方签名）。
                     "verifyApk" -> {
                         val path = call.argument<String>("path")

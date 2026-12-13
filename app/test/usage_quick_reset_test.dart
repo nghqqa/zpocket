@@ -26,6 +26,7 @@ import 'package:zpocket/transport/channel_client.dart';
 import 'package:zpocket/transport/companion_client.dart';
 import 'package:zpocket/transport/conversation.dart';
 import 'package:zpocket/transport/rpc_frame_transport.dart';
+import 'package:zpocket/ui/coding_plan_reset.dart';
 import 'package:zpocket/ui/usage_quick_sheet.dart';
 
 /// 脚本化 usage-stats 通道：方法计数 + 可控回复/挂起，供代际与节流断言。
@@ -305,6 +306,18 @@ Future<void> _settle(WidgetTester tester, {int ticks = 8}) async {
 }
 
 void main() {
+  // 上游 v1.1.x 的核销账本与申领节流是进程级静态（冷却跨页面保持）：每个
+  // 用例前后清空，否则上一个用例留下的冷却/「结果未明」轨迹会拦下下一个
+  // 用例的申领或核销（与上游 usage_reset_flow_test 同款纪律）。
+  setUp(() {
+    ResetUseLedger.debugClear();
+    ResetOpportunityGate.debugClear();
+  });
+  tearDown(() {
+    ResetUseLedger.debugClear();
+    ResetOpportunityGate.debugClear();
+  });
+
   testWidgets('单账号在线+未过期机会：入口可见，核销 FIVE_HOUR 成功并双刷新', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
     _mockTimeZone(tester);
@@ -319,8 +332,8 @@ void main() {
 
     await _openSheet(tester, app: app);
 
-    expect(find.text('GLM Coding Pro'), findsOneWidget);
-    expect(find.text('🎁 可重置额度 ×1'), findsOneWidget);
+    expect(find.text('GLM Coding Pro'), findsWidgets);
+    expect(find.text('可重置额度 ×1'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('usage-quick-reset-entry')),
       findsOneWidget,
@@ -438,7 +451,7 @@ void main() {
 
     await _openSheet(tester, app: app);
 
-    expect(find.text('GLM Coding Pro'), findsOneWidget);
+    expect(find.text('GLM Coding Pro'), findsWidgets);
     expect(find.textContaining('缓存于'), findsOneWidget);
     expect(find.byKey(const ValueKey('usage-quick-reset-entry')), findsNothing);
     expect(find.textContaining('可重置额度'), findsNothing);
@@ -457,7 +470,7 @@ void main() {
     final emptyApp = _ResetApp(bridge: _ResetBridge(emptyChannel));
     emptyApp.uiPrefs.markMemoryReady();
     var ctx = await _openSheet(tester, app: emptyApp);
-    expect(find.text('GLM Coding Pro'), findsOneWidget);
+    expect(find.text('GLM Coding Pro'), findsWidgets);
     expect(find.byKey(const ValueKey('usage-quick-reset-entry')), findsNothing);
     expect(find.textContaining('可重置额度'), findsNothing);
 
@@ -472,7 +485,7 @@ void main() {
     final expiredApp = _ResetApp(bridge: _ResetBridge(expiredChannel));
     expiredApp.uiPrefs.markMemoryReady();
     await _openSheet(tester, app: expiredApp);
-    expect(find.text('GLM Coding Pro'), findsOneWidget);
+    expect(find.text('GLM Coding Pro'), findsWidgets);
     expect(find.byKey(const ValueKey('usage-quick-reset-entry')), findsNothing);
     expect(find.textContaining('可重置额度'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -516,8 +529,8 @@ void main() {
 
     await _openSheet(tester, app: app);
 
-    expect(find.text('GLM Coding Pro · 主号'), findsOneWidget);
-    expect(find.text('GLM Coding Pro · 备用号'), findsOneWidget);
+    expect(find.text('GLM Coding Pro · 主号'), findsWidgets);
+    expect(find.text('GLM Coding Pro · 备用号'), findsWidgets);
     final mainEntry = find.byKey(ValueKey('usage-quick-reset-entry-$mainId'));
     expect(mainEntry, findsOneWidget);
     expect(
@@ -525,7 +538,7 @@ void main() {
       findsNothing,
       reason: '无机会账号不得出现入口',
     );
-    expect(find.text('🎁 可重置额度 ×1'), findsOneWidget);
+    expect(find.text('可重置额度 ×1'), findsOneWidget);
 
     await tester.ensureVisible(mainEntry);
     await tester.tap(mainEntry);
@@ -548,7 +561,7 @@ void main() {
       find.byKey(ValueKey('usage-quick-reset-entry-$altId')),
       findsNothing,
     );
-    expect(find.text('GLM Coding Pro · 备用号'), findsOneWidget);
+    expect(find.text('GLM Coding Pro · 备用号'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
@@ -609,7 +622,7 @@ void main() {
     final zaiEntry = find.byKey(ValueKey('usage-quick-reset-entry-$zaiId'));
     expect(bmEntry, findsOneWidget);
     expect(zaiEntry, findsOneWidget, reason: 'zai 账号按自己的 bridge 拿到机会');
-    expect(find.text('🎁 可重置额度 ×1'), findsNWidgets(2));
+    expect(find.text('可重置额度 ×1'), findsNWidgets(2));
 
     // 在 zai 账号上核销：只落 zai 的 bridge，scope 为 zai，bigmodel 零影响。
     final bmEntBefore = bmChannel.entCalls;
@@ -653,7 +666,7 @@ void main() {
 
     await _openSheet(tester, app: app, textScaler: TextScaler.linear(1.3));
 
-    expect(find.text('🎁 Resettable quota ×1'), findsOneWidget);
+    expect(find.text('Resettable quota ×1'), findsOneWidget);
     expect(find.text('Reset'), findsOneWidget);
     final entryFinder = find.byKey(const ValueKey('usage-quick-reset-entry'));
     expect(entryFinder, findsOneWidget);

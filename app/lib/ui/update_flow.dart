@@ -54,7 +54,7 @@ Future<void> checkAndPrompt(BuildContext context, {bool manual = false}) async {
 
   final currentVersion = await _currentVersionName();
   if (currentVersion == null) {
-    // 版本获取失败≠无更新（②：不得谎报"已是最新"）。
+    // 版本获取失败≠无更新（不得谎报"已是最新"）。
     if (manual) _snack(context, tr('检查更新失败，请稍后再试'));
     return;
   }
@@ -68,7 +68,7 @@ Future<void> checkAndPrompt(BuildContext context, {bool manual = false}) async {
 }
 
 Future<String?> _currentVersionName() async {
-  // 对抗审查 ④/②：版本号在 companion/appinfo 的 get（companion/update
+  // 对抗审查发现：版本号在 companion/appinfo 的 get（companion/update
   // 无此方法——此前错调导致 MissingPluginException 被吞，永远"已是最新"）。
   try {
     final res = await const MethodChannel('companion/appinfo')
@@ -215,7 +215,7 @@ Future<void> _downloadAndInstall(
       },
     ),
   );
-  downloader.dispose(); // ②：中止在途请求并释放连接
+  downloader.dispose(); // 中止在途请求并释放连接
   if (cancelled) return;
   if (failed) {
     if (context.mounted) {
@@ -230,7 +230,7 @@ Future<void> _downloadAndInstall(
     if (context.mounted) _snack(context, tr('安装包校验失败（可能被篡改或下载不完整），已删除，请重试'));
     return;
   }
-  // 对抗审查 ②：SHA 只锚到 API 响应——安装前再用原生校验 APK 文件的
+  // 对抗审查发现：SHA 只锚到 API 响应——安装前再用原生校验 APK 文件的
   // 包名与官方签名指纹（fail-closed），把信任锚提升到官方签名本身。
   try {
     final verified = await _invoke<bool>('verifyApk', {'path': file.path});
@@ -306,7 +306,7 @@ class _DownloadDialogState extends State<_DownloadDialog> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      // 对抗审查 ②M2：系统返回键必须走取消（barrierDismissible 挡不住
+      // 对抗审查发现：系统返回键必须走取消（barrierDismissible 挡不住
       // 返回键）——否则下载在后台继续、校验读到半截文件误报、甚至安装
       // 器仍然弹出。
       canPop: false,

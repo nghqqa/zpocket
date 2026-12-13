@@ -77,7 +77,7 @@ private final class LockChannelHandler {
       DispatchQueue.main.async { result(secure) }
 
     case "requestSystemUnlock":
-      // 对抗审查 ①：并发请求先回旧 Result（防其 Dart future 永久
+      // 对抗审查发现：并发请求先回旧 Result（防其 Dart future 永久
       // 悬挂）——锁屏有 _verifying 防抖但设置页无锁。
       let staleResult = pendingResult
       pendingResult = nil
@@ -95,7 +95,7 @@ private final class LockChannelHandler {
         error: &authError
       ) else {
         // 设备无系统锁/策略不可用（Kotlin intent==null 的同位兜底）——
-        // Dart 据 false 给「去系统设置配锁」出口（①，防无提示死锁）。
+        // Dart 据 false 给「去系统设置配锁」出口（防无提示死锁）。
         DispatchQueue.main.async { result(false) }
         return
       }

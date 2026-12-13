@@ -1176,13 +1176,14 @@ void main() {
       }
     });
 
-    testWidgets('iOS 回落 BinaryArtifactPage（不推 ArtifactPdfPage）', (
+    testWidgets('iOS PDFKit 已接入：走 ArtifactPdfPage，不回落分享页', (
       tester,
     ) async {
+      final backend = _FakePdfBackend(pageCount: 2);
+      debugPdfPreviewBackend = backend;
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       try {
-        // 纯 ASCII 合法 UTF-8 PDF（无 NUL 字节）也必须走 BinaryArtifactPage，
-        // 不能误落入文本源码页。
+        // 纯 ASCII 合法 UTF-8 PDF 也走 PDF 预览页，不误落入文本源码页。
         final asciiPdf = Uint8List.fromList(
           utf8.encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n'),
         );
@@ -1202,9 +1203,11 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('workflow-artifact-art-pdf')));
         await _pumpFrames(tester);
 
-        expect(find.byType(BinaryArtifactPage), findsOneWidget);
-        expect(find.byType(ArtifactPdfPage), findsNothing);
+        expect(find.byType(ArtifactPdfPage), findsOneWidget);
+        expect(find.byType(BinaryArtifactPage), findsNothing);
+        expect(find.text('1 / 2'), findsOneWidget);
       } finally {
+        debugPdfPreviewBackend = null;
         debugDefaultTargetPlatformOverride = null;
       }
     });

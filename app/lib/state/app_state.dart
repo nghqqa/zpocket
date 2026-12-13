@@ -85,7 +85,7 @@ class AppState extends ChangeNotifier {
       notifyCoordinatorProvider: () => notifyCoordinator,
       phaseProvider: () => phase,
       onLog: _log,
-      onNotify: notifyListeners,
+      onNotify: _notifyIfAlive,
       onStackChanged: _onStackChanged,
       onPersistProfile: _onStackProfilePersisted,
       onRemoveDeviceData: (sid) async {
@@ -101,17 +101,26 @@ class AppState extends ChangeNotifier {
         unawaited(this.uiPrefs.removeOfficialQuotaCache(accountId));
       },
     );
-    // marketing-claim-review-1：账号集合/当前账号变更（save/setLastUsed/
+    // 早前批次：账号集合/当前账号变更（save/setLastUsed/
     // removeAccount）显式通知营销控制器（失效缓存+立即重拉）——此前账号
-    // 切换的重拉时机取决于无关的 AppState 通知（审查②）。
+    // 切换的重拉时机取决于无关的 AppState 通知（审查发现）。
     this.accountStore.onChanged = (_) {
       _accountChangeRevision++;
-      marketing?.onAccountChanged();
+      if (this.uiPrefs.welfareEnabled) {
+        marketing?.onAccountChanged();
+      }
       unawaited(syncHomeLiveComputers(forceOverview: true));
       notifyListeners();
     };
     _lastShowOtherComputers = this.uiPrefs.showOtherComputers;
     this.uiPrefs.addListener(_onUiPrefsChangedForHomeLive);
+  }
+
+  /// 交给注册表的通知回调：其档案重载等在途操作可能在宿主销毁后才收尾，
+  /// 已销毁的 ChangeNotifier 再 notifyListeners 会触发断言（发布包为空
+  /// 操作，调试/测试包会抛）。
+  void _notifyIfAlive() {
+    if (!_disposed) notifyListeners();
   }
 
   late bool _lastShowOtherComputers;
@@ -158,7 +167,7 @@ class AppState extends ChangeNotifier {
   /// 发出；懒加载与草稿同款。
   SendQueueStore? sendQueue;
 
-  /// 官方福利领取（marketing-claim-1）：load 末尾懒建+首拉；
+  /// 官方福利领取（早前批次）：load 末尾懒建+首拉；
   /// 拉取失败静默（增益面）。测试可直接覆写此字段注入假件（UI 只读）。
   MarketingController? marketing;
 
@@ -296,7 +305,25 @@ class AppState extends ChangeNotifier {
     await accountStore.removeAccount(accountId);
     sharedStartPlanDirectClient.clearCache(accountId);
     unawaited(uiPrefs.removeOfficialQuotaCache(accountId));
-    unawaited(ensureWelfareCenter().onAccountRemoved(accountId));
+    if (welfareNotifyStore != null) {
+      if (welfareCenter != null) {
+        unawaited(welfareCenter!.onAccountRemoved(accountId));
+      } else {
+        welfareNotifyStore!.removeAccount(accountId);
+      }
+    } else {
+      if (welfareCenter != null) {
+        unawaited(welfareCenter!.onAccountRemoved(accountId));
+      }
+      // 关闭态冷启动（含已访问过关闭态福利中心页创建 welfareCenter 但尚未初始化
+      // welfareNotifyStore 的场景）删号时仍清理本地磁盘台账残留（纯本地文件操作，零网络请求）。
+      unawaited(
+        _initWelfare().then(
+          (_) => welfareNotifyStore?.removeAccount(accountId),
+          onError: (_) {},
+        ),
+      );
+    }
     try {
       await _deviceRegistry.disposeStacksForAccount(
         accountId,
@@ -830,13 +857,63 @@ class AppState extends ChangeNotifier {
   }
 
   /// 福利通知点击直达：设置挂起位由 HomeShell 推入「福利中心」。
+  /// 总开关关闭时忽略旧通知并清理在栏条目。
   void openWelfareFromNotification() {
+    if (!uiPrefs.welfareEnabled) {
+      pendingOpenWelfare = false;
+      unawaited(notifyService?.cancelWelfare());
+      return;
+    }
     pendingOpenWelfare = true;
     notifyListeners();
   }
 
-  /// 「官方福利提醒」开关切换（关闭即清理在栏福利通知）。
+  /// 官方福利功能总开关切换：
+  /// - 关闭：立刻作废在飞拉取/领取、清空首页卡与福利中心条目、清理在栏福利通知；
+  /// - 开启：恢复首页卡与福利中心（并按通知子开关决定是否触发一次冷却检查）。
+  Future<void> setWelfareEnabled(
+    bool enabled, {
+    bool checkNotifications = true,
+  }) async {
+    // uiPrefs.setWelfareEnabled 在写盘前同步更新内存位并通知监听者；
+    // 关闭时不等 Keystore IO 即刻作废在飞任务、清卡并撤通知（消除竞态窗口）。
+    final persist = uiPrefs.setWelfareEnabled(enabled);
+    if (!enabled) {
+      pendingOpenWelfare = false;
+      marketing?.resetForDisabled();
+      welfareCenter?.resetForDisabled();
+      unawaited(notifyService?.cancelWelfare());
+      notifyListeners();
+      await persist;
+      return;
+    }
+    await _initWelfare();
+    // 等待期间宿主可能已销毁：不得再拉动领取卡或发通知（已销毁的
+    // ChangeNotifier 再 notifyListeners 会抛断言）。
+    if (_disposed) return;
+    if (!uiPrefs.welfareEnabled) {
+      await persist;
+      return;
+    }
+    marketing ??= _createMarketingController();
+    marketing!.onFeatureEnabled();
+    unawaited(marketing!.pull(force: true));
+    final center = ensureWelfareCenter();
+    if (checkNotifications && uiPrefs.notifyWelfare) {
+      unawaited(center.checkAllAccountsForNotification(force: true));
+    }
+    notifyListeners();
+    await persist;
+  }
+
+  /// 「官方福利提醒」通知子开关切换（关闭即清理在栏福利通知；总开关关闭时
+  /// 仅记录子开关偏好，不得反向启用福利功能或弹出权限提示）。
   Future<void> setNotifyWelfare(bool enabled) async {
+    if (!uiPrefs.welfareEnabled) {
+      unawaited(notifyService?.cancelWelfare());
+      await uiPrefs.setNotifyWelfare(enabled);
+      return;
+    }
     if (enabled) {
       final service = notifyService;
       if (service != null) {
@@ -1149,7 +1226,7 @@ class AppState extends ChangeNotifier {
   bool _appInBackground = false;
 
   bool isTaskBeingViewed(String taskId) =>
-      // 对抗审查 ①：锁定态不算"在看"——否则锁屏上点通知会替用户清
+      // 对抗审查发现：锁定态不算"在看"——否则锁屏上点通知会替用户清
       // 未读+上报查看态+吞掉后续通知。
       !_appInBackground && !appLock.locked && viewingSessionId == taskId;
 
@@ -1275,15 +1352,16 @@ class AppState extends ChangeNotifier {
         !hasAccountsAtLoad &&
         uiPrefs.lastSeenWhatsNewVersion == null;
     loaded = true;
-    // 官方福利领取（marketing-claim-1）：控制器在 loaded 后立即创建并
-    // 首拉（marketing-claim-review-1 前移——原挂在 load() 末尾，test
-    // pairing 早退路径会整个跳过致本进程无卡；首拉此刻读账号，后续
-    // seam 注入的账号经卡片挂载 ensurePulled 自然覆盖）。失败静默
-    // （增益面）；每账号每会话闸+失败退避在控制器内。
-    await _initWelfare();
-    marketing ??= _createMarketingController();
-    unawaited(marketing!.pull());
-    unawaited(ensureWelfareCenter().checkAllAccountsForNotification());
+    // 官方福利领取（早前批次）：仅在用户主动开启福利功能
+    // 总开关后初始化并首拉；默认/关闭态零营销请求，并清理旧版本残留通知。
+    if (uiPrefs.welfareEnabled) {
+      await _initWelfare();
+      marketing ??= _createMarketingController();
+      unawaited(marketing!.pull());
+      unawaited(ensureWelfareCenter().checkAllAccountsForNotification());
+    } else {
+      unawaited(notifyService?.cancelWelfare());
+    }
     // 自动化配对（intent extra 优先于档案恢复）
     final launchArgs = await testLaunchArgsReader?.call();
     _consumeShortcutFromLaunch(launchArgs);
@@ -1352,8 +1430,8 @@ class AppState extends ChangeNotifier {
     return match?.displayName;
   }
 
-  /// 营销控制器依赖注入（marketing-claim-1）：版本号读原生通道并进程级
-  /// 缓存（marketing-claim-review-1：每次建客户端不再走一遍通道），读
+  /// 营销控制器依赖注入（早前批次）：版本号读原生通道并进程级
+  /// 缓存（早前批次：每次建客户端不再走一遍通道），读
   /// 失败报 0.0.0——只用于领取请求的 User-Agent，不参与鉴权。
   MarketingController _createMarketingController() => MarketingController(
     accountIdProvider: () => accountStore.lastUsedAccountId,
@@ -1365,6 +1443,7 @@ class AppState extends ChangeNotifier {
     appVersionProvider: _readAppVersionNameOrDefault,
     platformProvider: companionPlatformName,
     originProvider: relayV2DefaultOrigin,
+    enabledProvider: () => uiPrefs.welfareEnabled,
     // 领取请求来源头的设备事实（marketing-native-claim-1）：系统
     // 版本串=`<系统名> <系统版本>`（与真机验证成功的形态一致），时区读
     // 原生 IANA id；读不到各自回 unknown，不阻断领取。
@@ -1385,26 +1464,56 @@ class AppState extends ChangeNotifier {
         ensureWelfareCenter().syncExternalUndoDismiss(accId, cmpId),
   );
 
-  Future<void> _initWelfare() async {
+  Future<void>? _initWelfareInFlight;
+
+  Future<void> _initWelfare() {
+    // 先判在飞再判已就绪：在飞任务的加载窗口内 store 可能已赋值但尚未
+    // 加载完，此时必须并入在飞任务等它落地。
+    final running = _initWelfareInFlight;
+    if (running != null) return running;
+    if (welfareNotifyStore != null) return Future<void>.value();
+    late final Future<void> task;
+    task = _initWelfareRaw().whenComplete(() {
+      if (identical(_initWelfareInFlight, task)) {
+        _initWelfareInFlight = null;
+      }
+    });
+    _initWelfareInFlight = task;
+    return task;
+  }
+
+  Future<void> _initWelfareRaw() async {
     if (welfareNotifyStore != null) return;
     final injected = _injectedWelfareNotifyStore;
+    WelfareNotifyStore? store;
     if (injected != null) {
-      welfareNotifyStore = injected;
+      store = injected;
     } else if (!(kDebugMode && _injectedNotifyStore != null)) {
       try {
-        welfareNotifyStore = await WelfareNotifyStore.createDefault();
+        store = await WelfareNotifyStore.createDefault();
       } catch (e) {
         _log('welfare notify store unavailable (contained): $e');
       }
     }
-    await welfareNotifyStore?.load();
+    if (store == null) return;
+    await store.load();
+    // 加载中途宿主已销毁：不再对外发布；dispose 时台账尚未就绪、无从
+    // 关闭，就地收尾。
+    if (_disposed) {
+      unawaited(store.close());
+      return;
+    }
+    // 加载完成后才对外发布：此前先赋值再加载，加载窗口内并发调用方
+    // 拿到的是内存表尚空的半初始化对象——期间的删号清理只清了空表，
+    // 随后 load() 把磁盘记录合并回来（已删账号的福利台账复活）。
+    welfareNotifyStore = store;
   }
 
   /// 获取或懒建多账号福利中心控制器（供设置「福利中心」与后台回前台检查复用）。
   WelfareCenterController ensureWelfareCenter() =>
       welfareCenter ??= WelfareCenterController(
         accountStore: accountStore,
-        notifyStore: welfareNotifyStore,
+        notifyStoreProvider: () => welfareNotifyStore,
         originProvider: relayV2DefaultOrigin,
         deviceMidProvider: uiPrefs.ensureDeviceMid,
         localeProvider: () => L10n.resolvedLocale,
@@ -1422,7 +1531,9 @@ class AppState extends ChangeNotifier {
             await readDeviceTimeZone() ?? 'unknown',
         notifyServiceProvider: () => notifyService,
         notifyLedgerStoreProvider: () => notifyStore,
-        notifyEnabledProvider: () => uiPrefs.notifyWelfare,
+        featureEnabledProvider: () => uiPrefs.welfareEnabled,
+        notifyEnabledProvider: () =>
+            uiPrefs.welfareEnabled && uiPrefs.notifyWelfare,
         onExternalClaimed: (accId, cmpId) =>
             marketing?.markClaimedExternally(accId, cmpId),
         onExternalDismissed: (accId, cmpId) =>
@@ -2438,15 +2549,24 @@ class AppState extends ChangeNotifier {
     return conv.applyFileRewind(sessionId, target);
   }
 
-  /// 编辑用户消息（服务端会 rewind 该行之后的对话）。
+  /// 编辑用户消息（服务端会 rewind 该行之后的对话；同时透传可选
+  /// [workspaceMode]，默认/preserve 不下发新字段）。
   Future<dynamic> editUserQuery(
     String sessionId,
     Map<String, dynamic> target,
-    String newText,
-  ) async {
+    String newText, {
+    String? workspaceMode,
+    String? replacementKind,
+  }) async {
     final conv = _conv;
     if (conv == null) throw StateError('no active computer');
-    return conv.editUserQuery(sessionId, target, newText);
+    return conv.editUserQuery(
+      sessionId,
+      target,
+      newText,
+      workspaceMode: workspaceMode,
+      replacementKind: replacementKind,
+    );
   }
 
   Future<dynamic> retryTurn(
@@ -2485,6 +2605,43 @@ class AppState extends ChangeNotifier {
       attachmentIndex: attachmentIndex,
     );
     return (bytes: r.bytes, mediaType: r.mediaType);
+  }
+
+  /// Agent 对话内 PDF 卡片的 Host 文件读取，不经过用户附件授权链。
+  Future<List<Map<String, dynamic>>> hostCheckFilesExist(
+    List<String> paths,
+  ) async {
+    final conv = _conv;
+    if (conv == null) throw StateError('未连接电脑');
+    return conv.hostCheckFilesExist(paths);
+  }
+
+  Future<Map<String, dynamic>?> hostFileStat(String path) async {
+    final conv = _conv;
+    if (conv == null) throw StateError('未连接电脑');
+    return conv.hostFileStat(path);
+  }
+
+  Future<Uint8List> hostFileReadRange(
+    String path, {
+    required int offset,
+    required int length,
+  }) async {
+    final conv = _conv;
+    if (conv == null) throw StateError('未连接电脑');
+    return conv.hostFileReadRange(path, offset: offset, length: length);
+  }
+
+  Future<Uint8List> hostFileLegacyPreview(String path, int maxBytes) async {
+    final conv = _conv;
+    if (conv == null) throw StateError('未连接电脑');
+    return conv.hostFileLegacyPreview(path, maxBytes);
+  }
+
+  Future<String?> hostHomePath() async {
+    final conv = _conv;
+    if (conv == null) return null;
+    return conv.hostHomePath();
   }
 
   /// @文件 候选（file.searchWorkspaceFiles）。
@@ -2897,7 +3054,7 @@ class AppState extends ChangeNotifier {
     }
     // 回前台冷却式全账号只读福利检查（≥30min 才实际发请求，零常驻耗电）。
     // 须在 !_suspendedAll 早退分支之前：开启「审批提醒」常连时 _suspendedAll 恒假。
-    if (loaded) {
+    if (loaded && uiPrefs.welfareEnabled) {
       unawaited(ensureWelfareCenter().checkAllAccountsForNotification());
     }
     if (!_suspendedAll) {
@@ -3091,7 +3248,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    accountStore.onChanged = null; // marketing-claim-review-1：钩子随宿主摘除
+    accountStore.onChanged = null; // 早前批次：钩子随宿主摘除
     _bgDisconnectTimer?.cancel();
     _bgDisconnectTimer = null;
     _switchNoticeTimer?.cancel();

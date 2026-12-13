@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart' hide Text;
 
+import '../core/l10n.dart' show fileRewindUndoneLabel;
 import '../core/localized_text.dart';
 import '../core/payload_guard.dart';
 import '../core/theme.dart';
@@ -69,7 +70,18 @@ class FileSummaryCard extends StatefulWidget {
   /// 展开态与已载明细按轮 header rowId 存页面级，回滚零延迟。
   final Map<int, bool> openByCard;
   final Map<int, List<Map<String, dynamic>>> itemsByCard;
+
+  /// 与 itemsByCard 配对的缓存指纹表（sessionId/logEpoch/rowId/entityId/
+  /// version/state/计数），时间线卡片与底部常驻审查弹层共用，防陈旧缓存与同 rowId 串轮。
+  final Map<int, String>? fingerprintsByCard;
+  final String? logEpoch;
   final ConversationSessionOpener openSession;
+
+  /// 嵌入常驻「最新一轮文件改动」审查弹层时默认展开、隐藏多余折叠箭头且
+  /// 不尝试滚动宿主对话列表，保持原滚动位置不跳底。
+  final bool initiallyOpen;
+  final bool scrollIntoViewOnOpen;
+  final bool collapsible;
 
   const FileSummaryCard({
     required this.sessionId,
@@ -80,7 +92,12 @@ class FileSummaryCard extends StatefulWidget {
     this.tailCopyText,
     required this.openByCard,
     required this.itemsByCard,
+    this.fingerprintsByCard,
+    this.logEpoch,
     required this.openSession,
+    this.initiallyOpen = false,
+    this.scrollIntoViewOnOpen = true,
+    this.collapsible = true,
   });
 
   @override
@@ -90,15 +107,49 @@ class FileSummaryCard extends StatefulWidget {
 class FileSummaryCardState extends State<FileSummaryCard> {
   bool _loading = false;
   String? _error;
+  int _loadEpoch = 0;
 
   int get _key =>
       intOf(widget.header?['rowId']) ?? widget.header.hashCode;
 
-  bool get _open => widget.openByCard[_key] ?? false;
-  set _open(bool v) => widget.openByCard[_key] = v;
+  static String _fingerprintFor({
+    required String? sessionId,
+    required String? logEpoch,
+    required Map<String, dynamic>? header,
+    required Map<String, dynamic>? fileChanges,
+  }) {
+    final fc = fileChanges;
+    return '${sessionId ?? ''}|${logEpoch ?? ''}|'
+        '${header?['rowId'] ?? ''}|${header?['entityId'] ?? ''}|'
+        '${fc?['version'] ?? ''}|${fc?['state'] ?? ''}|'
+        '${intOrZero(fc?['files'])}|${intOrZero(fc?['additions'])}|'
+        '${intOrZero(fc?['deletions'])}';
+  }
 
-  List<Map<String, dynamic>> get _items => widget.itemsByCard[_key] ?? const [];
-  set _items(List<Map<String, dynamic>> v) => widget.itemsByCard[_key] = v;
+  String get _fingerprint => _fingerprintFor(
+    sessionId: widget.sessionId,
+    logEpoch: widget.logEpoch,
+    header: widget.header,
+    fileChanges: widget.fileChanges,
+  );
+
+  bool get _open => widget.collapsible ? (widget.openByCard[_key] ?? false) : true;
+  set _open(bool v) {
+    if (widget.collapsible) widget.openByCard[_key] = v;
+  }
+
+  List<Map<String, dynamic>> get _items {
+    final fps = widget.fingerprintsByCard;
+    if (fps != null && fps[_key] != _fingerprint) {
+      return const [];
+    }
+    return widget.itemsByCard[_key] ?? const [];
+  }
+
+  set _items(List<Map<String, dynamic>> v) {
+    widget.itemsByCard[_key] = v;
+    widget.fingerprintsByCard?[_key] = _fingerprint;
+  }
 
   // 评审修复（2026-11-13）：批量保存进行中标记 + 单文件在途去重
   // （弱网下重复点击会重复发起分段拉取，Riley 人偶红旗）。
@@ -119,6 +170,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
   /// 不跟随；第二轮反馈"有时行有时不行"=首次展开明细异步加载，先跑
   /// 的 ensureVisible 落在 loading 态矮高度上——明细到达后补一次）。
   void _ensureVisibleBottom() {
+    if (!widget.scrollIntoViewOnOpen) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       Scrollable.ensureVisible(
@@ -143,6 +195,8 @@ class FileSummaryCardState extends State<FileSummaryCard> {
     final sessionId = widget.sessionId;
     final target = _target;
     if (sessionId == null || target == null || !mounted) return;
+    final reqEpoch = ++_loadEpoch;
+    final reqFp = _fingerprint;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -152,7 +206,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
     try {
       final app = AppStateScope.of(context);
       final res = await app.fileChanges(sessionId, target: target);
-      if (!mounted) return;
+      if (!mounted || reqEpoch != _loadEpoch || reqFp != _fingerprint) return;
       setState(() {
         _items =
             (res is Map ? listOf(res['items']) : null)
@@ -165,7 +219,10 @@ class FileSummaryCardState extends State<FileSummaryCard> {
       // 明细到达→高度再增：补一次吸底（卡片仍展开时）。
       if (_open) _ensureVisibleBottom();
     } catch (e) {
-      if (mounted && !silent) {
+      if (mounted &&
+          reqEpoch == _loadEpoch &&
+          reqFp == _fingerprint &&
+          !silent) {
         setState(() {
           _error = '$e';
           _loading = false;
@@ -177,12 +234,19 @@ class FileSummaryCardState extends State<FileSummaryCard> {
   @override
   void initState() {
     super.initState();
+    if (widget.initiallyOpen && !_open) {
+      _open = true;
+    }
     // 验收#16（优化意见 N）：单文件纯新增轮（html 报告典型形态，
     // files==1 且 deletions==0）静默预载明细——命中可渲染 html 即默认
     // 展开（预览入口可发现性：维护者本人都没在折叠卡里找到过）。判定
     // 窗口刻意收窄+用户操作过的卡不碰，不为通用轮引入自动 RPC。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || widget.sessionId == null) return;
+      if (!mounted || widget.sessionId == null || _loading) return;
+      if (_open && _items.isEmpty) {
+        unawaited(_loadDetail());
+        return;
+      }
       if (widget.openByCard.containsKey(_key)) return;
       final fc = widget.fileChanges ?? const {};
       final files = intOrZero(fc['files']);
@@ -196,6 +260,44 @@ class FileSummaryCardState extends State<FileSummaryCard> {
         });
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant FileSummaryCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldFp = _fingerprintFor(
+      sessionId: oldWidget.sessionId,
+      logEpoch: oldWidget.logEpoch,
+      header: oldWidget.header,
+      fileChanges: oldWidget.fileChanges,
+    );
+    if (oldFp != _fingerprint) {
+      // 指纹变化时作废旧在飞请求并复位 loading/error，防旧错/永久 loading 黏在新版本上。
+      _loadEpoch++;
+      _loading = false;
+      _error = null;
+      final cacheCurrent = widget.fingerprintsByCard?[_key] == _fingerprint;
+      if (!cacheCurrent) {
+        widget.itemsByCard.remove(_key);
+      }
+      if (_open &&
+          widget.sessionId != null &&
+          _target != null &&
+          !cacheCurrent) {
+        unawaited(_loadDetail());
+      }
+      return;
+    }
+    if (_open &&
+        !_loading &&
+        _error == null &&
+        widget.sessionId != null &&
+        _target != null &&
+        widget.fingerprintsByCard != null &&
+        !widget.fingerprintsByCard!.containsKey(_key) &&
+        _items.isEmpty) {
+      unawaited(_loadDetail());
+    }
   }
 
   Future<void> _rewind() async {
@@ -225,6 +327,9 @@ class FileSummaryCardState extends State<FileSummaryCard> {
       }
       return;
     }
+    // 预检在途时宿主可能已关闭（底部审查弹层可随时下拉收起）：对失活
+    // context 弹确认框会抛错，此处静默退出。
+    if (!mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -278,6 +383,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
     final add = intOrZero(fc['additions']);
     final del = intOrZero(fc['deletions']);
     final reverted = '${fc['state'] ?? 'active'}' == 'reverted';
+    final discontinuous = fc['discontinuous'] == true;
     // 对抗审查 3b-6（C 修复）：撤销按钮按协议能力位门控——官方
     // ConversationFileSummaryPanel.tsx:131-134 仅 header.actions.
     // canRewindFiles===true 且非已撤销才可撤；此前无门控点了才预检失败。
@@ -310,109 +416,163 @@ class FileSummaryCardState extends State<FileSummaryCard> {
                 borderRadius: BorderRadius.vertical(
                   top: Radius.circular(AppRadius.card),
                 ),
-                onTap: _toggle,
+                onTap: widget.collapsible ? _toggle : null,
                 child: Padding(
                   // 用户拍板（六轮定稿）：顶部 4（贴正文侧收窄）；底部 6
                   // 保持（按钮侧间距用户此前已认可）。
                   padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-                  child: Row(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        _open ? Icons.expand_less : Icons.expand_more,
-                        size: 16,
-                        color: context.colors.foregroundSubtlest,
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          // files==0（纯子代理轮）：标题留空，胶囊即主信息。
-                          files > 0 ? '$files 个文件已更改' : '',
-                          style: const TextStyle(
-                            fontSize: AppType.uiCaption,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      // Paseo 参考（2026-10-23）：轮尾「N 个子代理」胶囊
-                      // （描边同已撤销胶囊族；官方轮尾卡无此字段=裁量项，
-                      // 子代理行本体仍逐行渲染在回合内）。
-                      if (widget.subagentCount > 0) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                            border: Border.all(
-                              color: context.colors.border.withValues(
-                                alpha: AppAlpha.heavy,
+                      Row(
+                        children: [
+                          if (widget.collapsible) ...[
+                            Icon(
+                              _open ? Icons.expand_less : Icons.expand_more,
+                              size: 16,
+                              color: context.colors.foregroundSubtlest,
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          Expanded(
+                            child: Text(
+                              // files==0（纯子代理轮）：标题留空，胶囊即主信息。
+                              files > 0 ? '$files 个文件已更改' : '',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: AppType.uiCaption,
+                                fontWeight: FontWeight.w500,
                               ),
                             ),
                           ),
-                          child: Text(
-                            '${widget.subagentCount} 个子代理',
+                          // Paseo 参考（2026-10-23）：轮尾「N 个子代理」胶囊
+                          // （描边同已撤销胶囊族；官方轮尾卡无此字段=裁量项，
+                          // 子代理行本体仍逐行渲染在回合内）。
+                          if (widget.subagentCount > 0) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.pill,
+                                ),
+                                border: Border.all(
+                                  color: context.colors.border.withValues(
+                                    alpha: AppAlpha.heavy,
+                                  ),
+                                ),
+                              ),
+                              child: Text(
+                                '${widget.subagentCount} 个子代理',
+                                style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  color: context.colors.foregroundSubtle,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (reverted) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: context.colors.warning.withValues(
+                                  alpha: 0.15,
+                                ),
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.pill,
+                                ),
+                              ),
+                              child: Text(
+                                fileRewindUndoneLabel(),
+                                translate: false,
+                                style: TextStyle(
+                                  fontSize: AppType.uiXs,
+                                  color: context.colors.warning,
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 6),
+                          Text(
+                            '+$add ',
+                            translate: false,
                             style: TextStyle(
-                              fontSize: AppType.uiXs,
-                              color: context.colors.foregroundSubtle,
+                              fontSize: AppType.uiCaption,
+                              color: context.colors.diffAdded,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      if (reverted) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: context.colors.warning.withValues(
-                              alpha: 0.15,
-                            ),
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                          ),
-                          child: Text(
-                            '已撤销',
+                          Text(
+                            '-$del',
+                            translate: false,
                             style: TextStyle(
-                              fontSize: AppType.uiXs,
-                              color: context.colors.warning,
+                              fontSize: AppType.uiCaption,
+                              color: context.colors.diffRemoved,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      Text(
-                        '+$add ',
-                        style: TextStyle(
-                          fontSize: AppType.uiCaption,
-                          color: context.colors.diffAdded,
-                          fontWeight: FontWeight.w600,
-                        ),
+                          if (canRewind) ...[
+                            const SizedBox(width: 4),
+                            Tooltip(
+                              // Tooltip message 需显式 tr。
+                              message: tr('回滚到本轮前'),
+                              child: InkWell(
+                                key: ValueKey(
+                                  'file-summary-rewind-${widget.header?['rowId']}',
+                                ),
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: _rewind,
+                                child: const SizedBox(
+                                  width: 44,
+                                  height: 44,
+                                  child: Center(
+                                    child: Icon(Icons.undo, size: 18),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                      Text(
-                        '-$del',
-                        style: TextStyle(
-                          fontSize: AppType.uiCaption,
-                          color: context.colors.diffRemoved,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      if (canRewind)
-                        Tooltip(
-                          // Tooltip message 需显式 tr。
-                          message: tr('回滚到本轮前'),
-                          child: InkWell(
+                      // 收起态把 discontinuous 胶囊置次行，避免与标题/+/- 挤在同一行
+                      // 在 320dp@1.3x 英文下把标题压碎断词；展开态由下方完整提示条承接。
+                      if (discontinuous && !_open)
+                        Padding(
+                          padding: EdgeInsets.only(
+                            left: widget.collapsible ? 20 : 0,
+                            top: 4,
+                          ),
+                          child: Container(
                             key: ValueKey(
-                              'file-summary-rewind-${widget.header?['rowId']}',
+                              'file-summary-discontinuous-${widget.header?['rowId']}',
                             ),
-                            borderRadius: BorderRadius.circular(6),
-                            onTap: _rewind,
-                            child: const SizedBox(
-                              width: 44,
-                              height: 44,
-                              child: Center(child: Icon(Icons.undo, size: 18)),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: context.colors.warning.withValues(
+                                alpha: 0.14,
+                              ),
+                              borderRadius: BorderRadius.circular(
+                                AppRadius.pill,
+                              ),
+                            ),
+                            child: Text(
+                              '独立修改片段',
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                color: context.colors.warning,
+                              ),
                             ),
                           ),
                         ),
@@ -498,6 +658,36 @@ class FileSummaryCardState extends State<FileSummaryCard> {
                                   ),
                                 ),
                               ),
+                            if (discontinuous)
+                              Padding(
+                                key: const ValueKey(
+                                  'file-summary-discontinuous-banner',
+                                ),
+                                padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 1),
+                                      child: Icon(
+                                        Icons.info_outline,
+                                        size: 13,
+                                        color: context.colors.warning,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Expanded(
+                                      child: Text(
+                                        '包含独立修改片段，此处仅反映本轮变动而非完整工作区状态',
+                                        style: TextStyle(
+                                          fontSize: AppType.uiXs,
+                                          color: context.colors.foregroundSubtle,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             for (final item in _items)
                               InkWell(
                                 key: ValueKey('file-row-${item['path']}'),
@@ -543,6 +733,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
                                             // 前缀显示相对路径。
                                             Text(
                                               _fileNameOf('${item['path']}'),
+                                              translate: false,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
@@ -557,6 +748,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
                                                 AppStateScope.of(context)
                                                     .workspacePath,
                                               ),
+                                              translate: false,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
@@ -894,6 +1086,7 @@ class FileSummaryCardState extends State<FileSummaryCard> {
           sessionId: sessionId,
           rowTarget: target,
           initialPath: initialPath ?? (item == null ? null : '${item['path']}'),
+          discontinuous: widget.fileChanges?['discontinuous'] == true,
         ),
       ),
     );

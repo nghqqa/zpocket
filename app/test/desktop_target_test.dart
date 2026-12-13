@@ -1,4 +1,4 @@
-// 桌面目标解析（2026-11-28 真机事故）：解析规则（纯函数）、档案改指、
+// 桌面目标解析：解析规则（纯函数）、档案改指、
 // 注册表编排。行为级红绿（真连接栈×假中继）见
 // desktop_target_behavior_test.dart；本文件是冻结栈＋内存仓库的确定性用例。
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -64,7 +64,7 @@ void _resolutionRules() {
           _list('acc-b', [_device('sid-new')]),
         ],
         complete: true,
-        accountLabels: const {'acc-a': 'bi·1531', 'acc-b': '公司号'},
+        accountLabels: const {'acc-a': '示例账号甲', 'acc-b': '公司号'},
       );
       expect(t?.kind, DesktopTargetKind.movedToAccount);
       expect(t?.accountId, 'acc-b');
@@ -355,7 +355,7 @@ class _MemoryProfiles extends ProfileStore {
 
 class _FakeAccounts extends AccountStore {
   List<StoredAccount> accounts = const [
-    StoredAccount(id: 'acc-a', provider: 'bigmodel', label: 'bi·1531'),
+    StoredAccount(id: 'acc-a', provider: 'bigmodel', label: '示例账号甲'),
     StoredAccount(id: 'acc-b', provider: 'zai'),
   ];
   String? lastUsed = 'acc-b';
@@ -573,6 +573,30 @@ void _registry() {
       h.registry.dispose();
     });
 
+    test('概览记下清单没取到的账号：缺谁一目了然，不用把整份概览作废', () async {
+      final h = _Harness(
+        [_profile('sid-old')],
+        devices: {'acc-a': [_device('sid-old', online: false)]},
+        failingAccounts: {'acc-b'},
+      );
+      final overview = await h.registry.desktopOverview(force: true);
+      expect(overview.complete, isFalse);
+      expect(overview.missingAccountIds, {'acc-b'});
+      // 缺的是 acc-b：这台机器可能正挂在 acc-b 下，不能下「不在线」的结论。
+      expect(overview.bySid['sid-old'], isNull);
+
+      final whole = _Harness(
+        [_profile('sid-old')],
+        devices: {'acc-a': [_device('sid-old', online: false)]},
+      );
+      final complete = await whole.registry.desktopOverview(force: true);
+      expect(complete.complete, isTrue);
+      expect(complete.missingAccountIds, isEmpty);
+      expect(complete.bySid['sid-old']?.kind, DesktopTargetKind.offline);
+      h.registry.dispose();
+      whole.registry.dispose();
+    });
+
     test('节流：8 秒内的自动解析不重复拉清单，用户点刷新不受限', () async {
       final h = _movedHarness();
       await h.registry.activate(_profile('sid-old'));
@@ -646,7 +670,7 @@ void _registry() {
       h.registry.dispose();
     });
 
-    test('活跃栈的等待超时事件触发解析（真机每 30 秒一条）', () async {
+    test('活跃栈的等待超时事件触发解析', () async {
       final h = _movedHarness();
       await h.registry.activate(_profile('sid-old'));
       await h.registry.onStackFailure(
@@ -758,7 +782,7 @@ void _registry() {
       await h.registry.activate(_profile('sid-old', mid: null));
       expect(await h.registry.resolveActiveDesktopTarget(force: true), isNull);
       expect(h.listFetches, isEmpty);
-      // 不下结论也要留痕：真机上「横幅不变」至少能从日志看出是这一类。
+      // 真机上「横幅不变」时至少能从日志看出是这一类。
       expect(
         h.logs.where((l) => l.contains('没有机器码')).length,
         1,

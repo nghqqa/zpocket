@@ -22,7 +22,7 @@ import UserNotifications
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     // 自研 companion/* 通道 iOS 对位（早前批次；注册表=
     // app/lib/platform/companion_channels.dart，方法契约与 Kotlin 侧
-    // MainActivity/AppLockPlugin/SystemAsrPlugin 逐一对齐）。
+    // MainActivity/AppLockPlugin/SystemAsrPlugin/PdfRendererPlugin 逐一对齐）。
     // ObjC 的 messenger 访问器在 Swift 导入为方法——须 messenger() 调用
     // 形态（CI 首跑编译实证）。
     let messenger = engineBridge.applicationRegistrar.messenger()
@@ -31,5 +31,6 @@ import UserNotifications
     LockChannel.attach(messenger: messenger)
     AsrChannel.attach(messenger: messenger)
     TestChannel.attach(messenger: messenger)
+    PdfChannel.attach(messenger: messenger)
   }
 }

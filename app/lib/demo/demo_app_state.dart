@@ -535,8 +535,16 @@ class DemoAppState extends AppState {
   Future<dynamic> editUserQuery(
     String sessionId,
     Map<String, dynamic> target,
-    String newText,
-  ) => _conv.editUserQuery(sessionId, target, newText);
+    String newText, {
+    String? workspaceMode,
+    String? replacementKind,
+  }) => _conv.editUserQuery(
+    sessionId,
+    target,
+    newText,
+    workspaceMode: workspaceMode,
+    replacementKind: replacementKind,
+  );
 
   @override
   Future<dynamic> retryTurn(

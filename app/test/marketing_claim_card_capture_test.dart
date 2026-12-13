@@ -23,6 +23,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
       final app = AppState()..loaded = true;
+      app.uiPrefs.setWelfareEnabled(true);
       app.marketing = _SeededController();
       await tester.pumpWidget(
         RepaintBoundary(
@@ -60,6 +61,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     final app = AppState()..loaded = true;
+    app.uiPrefs.setWelfareEnabled(true);
     app.marketing = _SeededController();
     await tester.pumpWidget(
       RepaintBoundary(

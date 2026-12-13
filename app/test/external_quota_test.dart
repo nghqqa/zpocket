@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +26,7 @@ import 'package:zpocket/transport/conversation.dart';
 import 'package:zpocket/transport/rpc_frame_transport.dart';
 import 'package:zpocket/ui/usage_quick_sheet.dart';
 
+import 'local_time_text.dart';
 import 'real_font_snapshot.dart';
 
 class _UsageChannel extends ChannelClient {
@@ -112,6 +114,32 @@ class _FakeUsageApp extends AppState {
     }
     return super.onlineBridgeForAccount(accountId);
   }
+}
+
+/// 可在用例中途换「当前账号」的假 app（配合 notifyListeners 触发弹层重载）。
+class _SwitchingUsageApp extends AppState {
+  _SwitchingUsageApp({
+    required this._bridge,
+    required this._prefs,
+    required super.accountStore,
+  });
+
+  final BridgeSession _bridge;
+  final UiPrefs _prefs;
+  String? currentAccountId;
+  int rev = 0;
+
+  @override
+  BridgeSession? get bridge => _bridge;
+
+  @override
+  UiPrefs get uiPrefs => _prefs;
+
+  @override
+  String? get activeAccountId => currentAccountId;
+
+  @override
+  int get accountChangeRevision => rev;
 }
 
 void main() {
@@ -436,7 +464,9 @@ void main() {
       _UsageChannel((channel, method, args) async {
         if (method == 'getEntitlementSnapshot') {
           final acc = (args.first as Map)['accountAccess'] as Map?;
-          if (acc?['mode'] == 'start-plan') {
+          // 无福利包、没有团队套餐：这两张卡完全隐身，不占位不报错
+          if (acc?['mode'] == 'start-plan' ||
+              acc?['mode'] == 'team-coding-plan') {
             return {'authenticated': true, 'unavailableReason': 'no_plan'};
           }
           return {
@@ -494,11 +524,11 @@ void main() {
 
     expect(find.text('用量速览'), findsOneWidget);
     expect(find.text('GLM Coding Pro'), findsOneWidget);
-    expect(find.text('剩余 42%'), findsOneWidget);
+    expect(find.text('剩余 42.0%'), findsOneWidget);
     expect(find.text('Kimi Coding'), findsOneWidget);
-    expect(find.text('剩余 65%'), findsOneWidget);
+    expect(find.text('剩余 65.0%'), findsOneWidget);
     expect(find.text('OpenCode Go'), findsOneWidget);
-    expect(find.text('剩余 80%'), findsOneWidget);
+    expect(find.text('剩余 80.0%'), findsOneWidget);
     expect(find.byKey(const ValueKey('usage-quick-add-external')), findsNothing);
     expect(tester.takeException(), isNull);
 
@@ -539,7 +569,7 @@ void main() {
     }
     expect(find.textContaining('桌面离线'), findsOneWidget);
     expect(find.text('Kimi Coding'), findsOneWidget);
-    expect(find.text('剩余 65%'), findsOneWidget);
+    expect(find.text('剩余 65.0%'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -665,10 +695,10 @@ void main() {
     // 2) Coding Plan 与激活的 Start Plan 福利包并行同时展示！
     expect(find.text('GLM Coding Pro'), findsOneWidget);
     expect(find.text('Start Plan'), findsOneWidget);
-    expect(find.text('每周配额'), findsOneWidget, reason: 'unit:6 缺 number:1 仍识别为周额度');
-    expect(find.text('剩余 82%'), findsOneWidget);
-    expect(find.text('MCP 额度'), findsOneWidget);
-    expect(find.text('剩余 60%'), findsWidgets);
+    expect(find.text('每周'), findsOneWidget, reason: 'unit:6 缺 number:1 仍识别为周额度');
+    expect(find.text('剩余 82.0%'), findsOneWidget);
+    expect(find.text('ZCode MCP'), findsOneWidget);
+    expect(find.text('剩余 60.0%'), findsWidgets);
 
     // 3) 点右上角 + 号打开「自定义用量速览」→ 初始无空白外部占位卡 → 点添加外部订阅 → 实时显示直连地址 → 明文 http:// 被拦截
     await tester.tap(find.byKey(const ValueKey('usage-quick-config')));
@@ -708,7 +738,7 @@ void main() {
     }
     expect(find.byKey(const ValueKey('ext-quota-save')), findsNothing);
     expect(find.text('Kimi Coding'), findsOneWidget);
-    expect(find.text('剩余 65%'), findsOneWidget);
+    expect(find.text('剩余 65.0%'), findsOneWidget);
     final hitsBeforeRefresh = extHits;
 
     // 5) 点刷新按钮强制跳过缓存重拉
@@ -732,7 +762,7 @@ void main() {
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(find.text('65% left'), findsOneWidget);
+    expect(find.text('65.0% left'), findsOneWidget);
     expect(find.textContaining('free  '), findsNothing);
     expect(find.textContaining('万'), findsNothing);
     expect(find.textContaining('1.24M'), findsOneWidget);
@@ -898,8 +928,8 @@ void main() {
           final fam = '${access['accountType']}';
           final mode = '${access['mode']}';
           entLog.add((fam, mode));
-          if (mode == 'start-plan') {
-            // 无福利包：自动模式下 Start Plan 完全隐身，不占位不报错
+          // 无福利包、没有团队套餐：这两张卡完全隐身，不占位不报错
+          if (mode == 'start-plan' || mode == 'team-coding-plan') {
             return {'authenticated': true, 'unavailableReason': 'no_plan'};
           }
           if (fam == 'zai' && mode == 'individual-coding-plan') {
@@ -958,7 +988,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(find.text('GLM Coding Pro'), findsOneWidget);
-    expect(find.text('剩余 60%'), findsOneWidget);
+    expect(find.text('剩余 60.0%'), findsOneWidget);
     // Start Plan 无福利包 → 完全隐身
     expect(find.byKey(const ValueKey('usage-quick-start-card')), findsNothing);
 
@@ -970,7 +1000,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(find.text('GLM Coding Max'), findsOneWidget);
-    expect(find.text('剩余 88%'), findsOneWidget);
+    expect(find.text('剩余 88.0%'), findsOneWidget);
 
     // 2) 点右上角 + 号打开「自定义用量速览」→ 展开安全说明并复制源码链接
     await tester.tap(find.byKey(const ValueKey('usage-quick-config')));
@@ -1008,6 +1038,10 @@ void main() {
     // 第二个默认选 OpenCode Go，切回 Kimi Coding 以验证同平台双账号
     final provider2 = find.byKey(const ValueKey('ext-quota-provider-ext-2'));
     await tester.scrollUntilVisible(provider2, 300, scrollable: listScroll);
+    // 列表里多了团队卡一行：按固定步长滚到「已构建」时它可能还压在视口
+    // 底缘上，点不中——点之前先确保整个控件在可见区里。
+    await tester.ensureVisible(provider2);
+    await tester.pumpAndSettle();
     await tester.tap(provider2);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Kimi Coding').last);
@@ -1023,9 +1057,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(find.text('Kimi Coding · 主号'), findsOneWidget);
-    expect(find.text('剩余 90%'), findsOneWidget);
+    expect(find.text('剩余 90.0%'), findsOneWidget);
     expect(find.text('Kimi Coding · 备用'), findsOneWidget);
-    expect(find.text('剩余 15%'), findsOneWidget);
+    expect(find.text('剩余 15.0%'), findsOneWidget);
 
     // 4) DIY 排序：把 Kimi 主号排到 GLM Coding Plan 前面 + 隐藏官方 GLM 验证跳过官方 RPC
     await app.uiPrefs.setUsageQuickLayout(
@@ -1357,7 +1391,7 @@ void main() {
 
       // 自动回落已命中 Z.AI Start Plan（75% 剩余），外部仍在加载中
       expect(find.text('Start Plan'), findsOneWidget);
-      expect(find.text('剩余 75%'), findsOneWidget);
+      expect(find.text('剩余 75.0%'), findsOneWidget);
       expect(find.text('正在查询外部额度…'), findsOneWidget);
 
       // 此时官方已完成、外部仍在加载：刷新按钮必须禁用（|| 而非 &&）
@@ -1392,7 +1426,7 @@ void main() {
       }
       expect(find.text('正在查询外部额度…'), findsNothing);
       expect(find.text('Kimi Coding · 主号'), findsOneWidget);
-      expect(find.text('剩余 75%'), findsOneWidget);
+      expect(find.text('剩余 75.0%'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -1506,7 +1540,9 @@ void main() {
         _UsageChannel((channel, method, args) async {
           if (method == 'getEntitlementSnapshot') {
             final acc = (args.first as Map)['accountAccess'] as Map;
-            if (acc['mode'] == 'start-plan') {
+            // 无福利包、没有团队套餐：这两张卡完全隐身，不占位不报错
+            if (acc['mode'] == 'start-plan' ||
+                acc['mode'] == 'team-coding-plan') {
               return {'authenticated': true, 'unavailableReason': 'no_plan'};
             }
             return {
@@ -1654,8 +1690,9 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 
       await tester.pumpAndSettle();
+      // 剩 67.5%：一位小数照实显示（此前按官方口径取整成「68%」）。
       expect(find.text('67.5% left'), findsOneWidget);
-      expect(find.text('Tool calls this month'), findsOneWidget);
+      expect(find.text('Tool calls'), findsOneWidget);
       expect(tester.takeException(), isNull);
       expect(L10n.missingTranslations, isEmpty);
 
@@ -1765,6 +1802,10 @@ void main() {
             if (method == 'getEntitlementSnapshot') {
               final acc = (args.first as Map)['accountAccess'] as Map;
               final nowMs = DateTime.now().millisecondsSinceEpoch;
+              if (acc['mode'] == 'team-coding-plan') {
+                // 没有团队套餐：团队卡隐身
+                return {'authenticated': true, 'unavailableReason': 'no_plan'};
+              }
               if (acc['mode'] == 'start-plan') {
                 return {
                   'authenticated': true,
@@ -1786,7 +1827,15 @@ void main() {
                       'unit': 3,
                       'number': 5,
                       'percentage': 42,
-                      'nextResetTime': nowMs + 2 * 3600 * 1000,
+                      // 当日的固定时刻：采集图里稳定出现「HH:mm」短形态（重置时间
+                      // 到分钟：当日只给时分、跨天给日期＋时分，两种都要进图）。
+                      'nextResetTime': DateTime(
+                        DateTime.now().year,
+                        DateTime.now().month,
+                        DateTime.now().day,
+                        23,
+                        59,
+                      ).millisecondsSinceEpoch,
                     },
                     {
                       'type': 'TOKENS_LIMIT',
@@ -2059,7 +2108,7 @@ void main() {
           family: 'bigmodel',
           planName: 'GLM Coding Pro',
           windows: [
-            CachedQuotaWindow(label: '5 小时窗口', remainingPercent: 80),
+            CachedQuotaWindow(label: '5 小时', remainingPercent: 80),
           ],
         ),
         expectedEpoch: staleEpoch,
@@ -2076,7 +2125,7 @@ void main() {
             planName: 'GLM Coding Pro',
             windows: const [
               CachedQuotaWindow(
-                label: '5 小时窗口',
+                label: '5 小时',
                 remainingPercent: 72.5,
                 colorSlot: 0,
               ),
@@ -2145,7 +2194,7 @@ void main() {
             planName: 'GLM Coding Pro',
             windows: const [
               CachedQuotaWindow(
-                label: '5 小时窗口',
+                label: '5 小时',
                 remainingPercent: 64,
                 colorSlot: 0,
               ),
@@ -2224,10 +2273,10 @@ void main() {
         // 单账号无后缀噪音；Coding Plan 命中缓存，Start Plan 手机直连实时可见
         expect(find.text('GLM Coding Pro'), findsOneWidget);
         expect(find.textContaining('缓存于'), findsOneWidget);
-        expect(find.text('剩余 64%'), findsOneWidget);
+        expect(find.text('剩余 64.0%'), findsOneWidget);
         expect(find.text('Start Plan'), findsOneWidget);
         expect(find.text('GLM-5.3-Flash'), findsOneWidget);
-        expect(find.text('剩余 90%'), findsOneWidget);
+        expect(find.text('剩余 90.0%'), findsOneWidget);
         expect(find.text('直连'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
@@ -2274,12 +2323,12 @@ void main() {
             planName: 'GLM Coding Lite',
             windows: const [
               CachedQuotaWindow(
-                label: '5 小时窗口',
+                label: '5 小时',
                 remainingPercent: 88,
                 colorSlot: 0,
               ),
               CachedQuotaWindow(
-                label: '每周配额',
+                label: '每周',
                 remainingPercent: 74,
                 colorSlot: 1,
               ),
@@ -2300,7 +2349,9 @@ void main() {
             bridgeCalls++;
             if (method == 'getEntitlementSnapshot') {
               final acc = (args.first as Map)['accountAccess'] as Map;
-              if (acc['mode'] == 'start-plan') {
+              // 无福利包、没有团队套餐：这两张卡完全隐身，不占位不报错
+              if (acc['mode'] == 'start-plan' ||
+                  acc['mode'] == 'team-coding-plan') {
                 return {'authenticated': true, 'unavailableReason': 'no_plan'};
               }
               return {
@@ -2414,7 +2465,7 @@ void main() {
 
         // 1) 主号在线拉取（且已顺手写入本地缓存）
         expect(find.text('GLM Coding Pro · 主号'), findsOneWidget);
-        expect(find.text('剩余 60%'), findsOneWidget);
+        expect(find.text('剩余 60.0%'), findsOneWidget);
         expect(prefs.officialQuotaFor(mainId)?.planName, 'GLM Coding Pro');
 
         // 2) 主号无 Start Plan 自动隐身
@@ -2422,11 +2473,11 @@ void main() {
 
         // 3) 备用号离线读缓存（Coding Plan）+ 手机 JWT 直连（Start Plan 福利包）
         expect(find.text('GLM Coding Lite · 备用号'), findsOneWidget);
-        expect(find.text('剩余 88%'), findsOneWidget);
+        expect(find.text('剩余 88.0%'), findsOneWidget);
         expect(find.textContaining('缓存于'), findsOneWidget);
         expect(find.text('Start Plan · 备用号'), findsOneWidget);
         expect(find.text('GLM-5.3-Flash'), findsOneWidget);
-        expect(find.text('剩余 80%'), findsOneWidget);
+        expect(find.text('剩余 80.0%'), findsOneWidget);
         expect(find.text('直连'), findsOneWidget);
         expect(find.text('Kimi Coding'), findsOneWidget);
         expect(bridgeCalls, greaterThan(0));
@@ -2520,13 +2571,13 @@ void main() {
             planName: 'GLM Coding Lite',
             windows: [
               CachedQuotaWindow(
-                label: '5 小时窗口',
+                label: '5 小时',
                 remainingPercent: 88,
                 resetAtMs: nowMs + 3 * 3600 * 1000,
                 colorSlot: 0,
               ),
               CachedQuotaWindow(
-                label: '每周配额',
+                label: '每周',
                 remainingPercent: 74,
                 resetAtMs: nowMs + 5 * 86400 * 1000,
                 colorSlot: 1,
@@ -2546,7 +2597,9 @@ void main() {
           _UsageChannel((channel, method, args) async {
             if (method == 'getEntitlementSnapshot') {
               final acc = (args.first as Map)['accountAccess'] as Map;
-              if (acc['mode'] == 'start-plan') {
+              // 无福利包、没有团队套餐：这两张卡完全隐身，不占位不报错
+              if (acc['mode'] == 'start-plan' ||
+                  acc['mode'] == 'team-coding-plan') {
                 return {'authenticated': true, 'unavailableReason': 'no_plan'};
               }
               return {
@@ -2813,7 +2866,9 @@ void main() {
       final channel = _UsageChannel((ch, method, args) async {
         if (method == 'getEntitlementSnapshot') {
           final acc = (args.first as Map)['accountAccess'] as Map?;
-          if (acc?['mode'] == 'start-plan') {
+          // 无福利包、没有团队套餐：这两张卡完全隐身，不占位不报错
+          if (acc?['mode'] == 'start-plan' ||
+              acc?['mode'] == 'team-coding-plan') {
             return {'authenticated': true, 'unavailableReason': 'no_plan'};
           }
           return {
@@ -2871,6 +2926,1756 @@ void main() {
       }
       expect(find.textContaining('234万'), findsOneWidget);
       expect(find.textContaining('87.6万'), findsOneWidget);
+    });
+  });
+
+  group('速览团队卡（有则显示、无则隐藏）与官方叫法', () {
+    // 未 mock 的安全存储通道其 Future 永不完成——账号列表读不到、弹层一直转圈。
+    setUp(() {
+      FlutterSecureStorage.setMockInitialValues({});
+    });
+
+    /// 官方额度应答脚本：团队档按家族答（null=没有团队套餐），其余与
+    /// 个人 Coding Plan 有套餐、Start Plan 无福利包的常见形态一致。
+    _UsageChannel scriptedChannel(
+      List<(String, String)> entLog, {
+      Map<String, dynamic>? teamEnt,
+      bool teamOnZai = false,
+      bool weeklyToolFirst = false,
+      // 纯团队账号的真实形态：个人档对两家家族都答 not_configured（官方
+      // accountProviderConnectionResolver：每个家族同一时刻只有一档当前套餐）。
+      bool pureTeam = false,
+      // 跨家族组合：BigModel 团队＋Z.AI 个人——个人档只有 Z.AI 答得出数据。
+      bool individualOnZaiOnly = false,
+      Map<String, dynamic>? credits,
+      bool creditsRollout = true,
+      List<Map<String, dynamic>>? creditsLog,
+    }) => _UsageChannel((channel, method, args) async {
+      if (method == 'getSnapshot' && channel == Channels.clientConfig) {
+        return {
+          'codingPlanBoosterPack': {'bigmodel': creditsRollout},
+        };
+      }
+      if (method == 'getCodingPlanCredits') {
+        creditsLog?.add((args.first as Map).cast<String, dynamic>());
+        return credits;
+      }
+
+      if (method == 'getEntitlementSnapshot') {
+        final p = (args.first as Map).cast<String, dynamic>();
+        final access = (p['accountAccess'] as Map).cast<String, dynamic>();
+        final fam = '${access['accountType']}';
+        final mode = '${access['mode']}';
+        entLog.add((fam, mode));
+        if (mode == 'team-coding-plan') {
+          if (teamEnt != null && fam == (teamOnZai ? 'zai' : 'bigmodel')) {
+            return teamEnt;
+          }
+          return {'authenticated': true, 'unavailableReason': 'no_plan'};
+        }
+        if (mode == 'start-plan') {
+          return {'authenticated': true, 'unavailableReason': 'no_plan'};
+        }
+        if (pureTeam || (individualOnZaiOnly && fam != 'zai')) {
+          return {'authenticated': true, 'unavailableReason': 'not_configured'};
+        }
+        return {
+          'authenticated': true,
+          'provider': {
+            'id': 'account:$fam-individual-coding-plan',
+          },
+          'subscription': {
+            'details': [
+              {'productName': 'Coding Pro'},
+            ],
+          },
+          'quota': {
+            'level': 'pro',
+            'limits': [
+              // 干扰项：官方 e2e 夹具里不带 unit/number 的旧形态，排在
+              // 每月那条前面——只认每月那条。
+              if (weeklyToolFirst) {'type': 'TIME_LIMIT', 'percentage': 80},
+              {'type': 'TOKENS_LIMIT', 'unit': 3, 'number': 5, 'percentage': 40},
+              {'type': 'TOKENS_LIMIT', 'unit': 6, 'percentage': 30},
+              if (weeklyToolFirst)
+                {'type': 'TIME_LIMIT', 'unit': 5, 'number': 1, 'percentage': 10},
+            ],
+          },
+          if (weeklyToolFirst)
+            'mcpQuota': {
+              'aggregate': {'percentage': 5},
+            },
+        };
+      }
+      if (method == 'getCodingPlanUsageSnapshot') {
+        return {
+          'summary': {'totalTokens': 1240000, 'peakTokens': 418000},
+        };
+      }
+      return null;
+    });
+
+    /// 团队版额度：Z.AI 团队用 CREDIT_LIMIT（官方与 TOKENS_LIMIT 等价）；
+    /// 数值与个人卡错开（个人：5 小时剩 60%、每周剩 70%）。
+    const teamSnapshot = {
+      'authenticated': true,
+      'quota': {
+        'level': 'pro',
+        'limits': [
+          {'type': 'CREDIT_LIMIT', 'unit': 3, 'number': 5, 'percentage': 25},
+          {'type': 'CREDIT_LIMIT', 'unit': 6, 'percentage': 55},
+          {'type': 'TIME_LIMIT', 'unit': 5, 'number': 1, 'percentage': 10},
+        ],
+      },
+      'mcpQuota': {
+        'aggregate': {'percentage': 5},
+      },
+    };
+
+    Future<void> openSheet(
+      WidgetTester tester, {
+      required AppState app,
+      OfficialStartPlanDirectClient? startPlanClient,
+      Size size = const Size(375, 806),
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('companion/timezone'),
+        (_) async => 'Asia/Shanghai',
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('companion/timezone'),
+          null,
+        );
+      });
+      late BuildContext ctx;
+      await tester.pumpWidget(
+        AppStateScope(
+          app: app,
+          child: MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  ctx = context;
+                  return ElevatedButton(
+                    key: const ValueKey('open-team-sheet'),
+                    onPressed: () => showUsageQuickSheet(
+                      ctx,
+                      externalClient: ExternalQuotaClient(),
+                      // 桥接在位时不会走手机直连；万一走到也不发真实请求。
+                      startPlanClient: startPlanClient ??
+                          OfficialStartPlanDirectClient(
+                            httpGet: (uri, headers) async =>
+                                (statusCode: 500, body: ''),
+                          ),
+                    ),
+                    child: const Text('open'),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('open-team-sheet')));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    Finder teamCardOf(String accountId) =>
+        find.byKey(ValueKey('usage-quick-official-team-$accountId'));
+
+    /// 卡片左上角的状态点（圆形容器）颜色。
+    Color? dotColorOf(WidgetTester tester, Finder card) {
+      for (final container in tester.widgetList<Container>(
+        find.descendant(of: card, matching: find.byType(Container)),
+      )) {
+        final decoration = container.decoration;
+        if (decoration is BoxDecoration &&
+            decoration.shape == BoxShape.circle) {
+          return decoration.color;
+        }
+      }
+      return null;
+    }
+
+    testWidgets('加油包：个人额度网格新增一格，百分比一位小数、到期到分钟', (
+      tester,
+    ) async {
+      final entLog = <(String, String)>[];
+      final creditsLog = <Map<String, dynamic>>[];
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          scriptedChannel(
+            entLog,
+            creditsLog: creditsLog,
+            credits: const {
+              'balance': {
+                'remainingPercent': 37.25,
+                'packageCount': 2,
+                'nearestExpireTime': '2026-12-31T12:30:00+08:00',
+              },
+            },
+          ),
+        ),
+      );
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+
+      final card = find.byKey(const ValueKey('usage-quick-official-card'));
+      expect(
+        find.descendant(of: card, matching: find.text('加油包')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: card, matching: find.text('剩余 37.3%')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.text(
+            '到期 ${localIsoMinuteText('2026-12-31T12:30:00+08:00')}',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(creditsLog, hasLength(1));
+      expect(
+        creditsLog.single['preferredProviderId'],
+        'account:bigmodel-individual-coding-plan',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('加油包英文：格名、百分比与到期提示不残留中文', (tester) async {
+      L10n.setTestLocale('en-US');
+      addTearDown(L10n.resetForTest);
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          scriptedChannel(
+            <(String, String)>[],
+            credits: const {
+              'balance': {
+                'remainingPercent': 37.25,
+                'packageCount': 2,
+                'nearestExpireTime': '2026-12-31T12:30:00+08:00',
+              },
+            },
+          ),
+        ),
+      );
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+      final card = find.byKey(const ValueKey('usage-quick-official-card'));
+      expect(
+        find.descendant(of: card, matching: find.text('Credits packs')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: card, matching: find.text('37.3% left')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.text(
+            'Expires ${localIsoMinuteText('2026-12-31T12:30:00+08:00')}',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: card, matching: find.textContaining('加油包')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('加油包灰度关闭：不出格，也不发 credits RPC', (tester) async {
+      final entLog = <(String, String)>[];
+      final creditsLog = <Map<String, dynamic>>[];
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          scriptedChannel(
+            entLog,
+            creditsLog: creditsLog,
+            creditsRollout: false,
+            credits: const {
+              'balance': {'remainingPercent': 35, 'packageCount': 1},
+            },
+          ),
+        ),
+      );
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+      final card = find.byKey(const ValueKey('usage-quick-official-card'));
+      expect(
+        find.descendant(of: card, matching: find.text('加油包')),
+        findsNothing,
+      );
+      expect(creditsLog, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('多账号并行加载加油包：两个账号的余额格都保留，互不挤掉', (
+      tester,
+    ) async {
+      final storage = _ScriptedSecureStorage();
+      final accountStore = AccountStore(storage: storage);
+      final mainId = await accountStore.save(
+        jwt: 'jwt-credits-main',
+        provider: 'bigmodel',
+        identity: 'credits-main-uid',
+      );
+      await accountStore.renameAccount(mainId, '主号');
+      final altId = await accountStore.save(
+        jwt: 'jwt-credits-alt',
+        provider: 'bigmodel',
+        identity: 'credits-alt-uid',
+      );
+      await accountStore.renameAccount(altId, '备用号');
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+
+      final mainBridge = _UsageBridge(
+        scriptedChannel(
+          <(String, String)>[],
+          credits: const {
+            'balance': {'remainingPercent': 37.25, 'packageCount': 2},
+          },
+        ),
+      );
+      final altBridge = _UsageBridge(
+        scriptedChannel(
+          <(String, String)>[],
+          credits: const {
+            'balance': {'remainingPercent': 64.5, 'packageCount': 1},
+          },
+        ),
+      );
+      final app = _FakeUsageApp(
+        bridge: mainBridge,
+        prefs: prefs,
+        accountStore: accountStore,
+        activeAccountId: mainId,
+        onlineBridgesByAccount: {mainId: mainBridge, altId: altBridge},
+      );
+      await openSheet(tester, app: app, size: const Size(375, 2400));
+
+      final mainCard = find.byKey(
+        ValueKey('usage-quick-official-coding-$mainId'),
+      );
+      final altCard = find.byKey(
+        ValueKey('usage-quick-official-coding-$altId'),
+      );
+      expect(mainCard, findsOneWidget);
+      expect(altCard, findsOneWidget);
+      expect(
+        find.descendant(of: mainCard, matching: find.text('剩余 37.3%')),
+        findsOneWidget,
+        reason: '后发起的另一账号查询不得把主号结果误判为过期',
+      );
+      expect(
+        find.descendant(of: altCard, matching: find.text('剩余 64.5%')),
+        findsOneWidget,
+      );
+      expect(find.text('加油包'), findsNWidgets(2));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('个人档在线有额度：同一家的团队档不再问（只问另一家一次），也不出团队卡', (tester) async {
+      final entLog = <(String, String)>[];
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(scriptedChannel(entLog)),
+      );
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+
+      expect(find.byKey(const ValueKey('usage-quick-official-card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('usage-quick-team-card')), findsNothing);
+      expect(
+        entLog.where((e) => e.$2 == 'team-coding-plan'),
+        [('zai', 'team-coding-plan')],
+        reason: '个人档在线有额度的那个家族（默认 BigModel），当前套餐就是个人档，'
+            '团队档必然查不到；另一家有没有团队套餐只有问了才知道',
+      );
+      expect(find.textContaining('团队'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('BigModel 团队＋Z.AI 个人（跨家族各一档）：两张卡都在，谁也不挤掉谁', (tester) async {
+      final entLog = <(String, String)>[];
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          scriptedChannel(
+            entLog,
+            individualOnZaiOnly: true,
+            teamEnt: teamSnapshot,
+          ),
+        ),
+      );
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+
+      // 个人档自动换到 Z.AI。
+      expect(
+        find.byKey(const ValueKey('usage-quick-official-card')),
+        findsOneWidget,
+      );
+      final teamCard = find.byKey(const ValueKey('usage-quick-team-card'));
+      expect(
+        teamCard,
+        findsOneWidget,
+        reason: 'BigModel 家族的团队套餐不能被 Z.AI 的个人档挤掉',
+      );
+      expect(
+        find.descendant(of: teamCard, matching: find.text('团队')),
+        findsOneWidget,
+      );
+      expect(
+        entLog.where((e) => e.$2 == 'team-coding-plan').map((e) => e.$1),
+        ['bigmodel'],
+        reason: '只问 BigModel 的团队档；Z.AI 的当前套餐是个人档，不问',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('家族是用户选定的：纯团队账号的个人卡不让位（保住家族切换入口）', (tester) async {
+      final storage = _ScriptedSecureStorage();
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+      await prefs.saveUsageQuickSettings(
+        externalEntries: const [],
+        layout: const UsageQuickLayoutPrefs(codingScope: 'bigmodel'),
+      );
+      final entLog = <(String, String)>[];
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          scriptedChannel(entLog, pureTeam: true, teamEnt: teamSnapshot),
+        ),
+        prefs: prefs,
+      );
+      await openSheet(tester, app: app);
+
+      expect(
+        find.byKey(const ValueKey('usage-quick-official-card')),
+        findsOneWidget,
+        reason: '这张卡上的家族切换是唯一入口；让位后用户就切不回另一家了',
+      );
+      expect(find.byKey(const ValueKey('usage-quick-team-card')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('纯团队账号：自动换家族后出卡，个人卡让位，四项额度齐且用官方叫法', (tester) async {
+      final entLog = <(String, String)>[];
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          scriptedChannel(
+            entLog,
+            pureTeam: true,
+            teamEnt: teamSnapshot,
+            teamOnZai: true,
+          ),
+        ),
+      );
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+
+      final teamCard = find.byKey(const ValueKey('usage-quick-team-card'));
+      expect(teamCard, findsOneWidget);
+      // 纯团队账号的个人档恒答 not_configured：那张恒空的个人卡不再画。
+      expect(
+        find.byKey(const ValueKey('usage-quick-official-card')),
+        findsNothing,
+        reason: '团队账号不该再叠一张恒空的个人卡',
+      );
+      expect(find.text('当前账号暂无官方套餐额度数据'), findsNothing);
+      expect(
+        find.descendant(of: teamCard, matching: find.text('GLM Coding Pro')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: teamCard, matching: find.text('团队')),
+        findsOneWidget,
+        reason: '与个人卡同名，靠右侧的「团队」徽标区分',
+      );
+      // 团队徽标是团队卡唯一的语义锚点，用前景档字色（浅色也不降灰）。
+      final badgeText = tester.widget<Text>(
+        find.descendant(of: teamCard, matching: find.text('团队')),
+      );
+      expect(
+        badgeText.style?.color,
+        tester.element(teamCard).colors.foreground,
+      );
+      for (final label in ['5 小时', '每周', '工具调用', 'ZCode MCP']) {
+        expect(
+          find.descendant(of: teamCard, matching: find.text(label)),
+          findsOneWidget,
+          reason: '团队卡：$label',
+        );
+      }
+      for (final pair in [('5 小时', '75.0%'), ('每周', '45.0%'), ('工具调用', '90.0%'), ('ZCode MCP', '95.0%')]) {
+        expect(
+          find.descendant(
+            of: teamCard,
+            matching: find.text('剩余 ${pair.$2}'),
+          ),
+          findsOneWidget,
+          reason: '团队卡 ${pair.$1} 剩余 ${pair.$2}',
+        );
+      }
+      // ZCode MCP 的进度色＝官方第 5 号图表色（与会话卡、用量页三处一致）。
+      final series = tester
+          .element(find.byKey(const ValueKey('usage-quick-team-card')))
+          .charts
+          .series;
+      final mcpCell = find
+          .ancestor(
+            of: find.descendant(of: teamCard, matching: find.text('ZCode MCP')),
+            matching: find.byType(Column),
+          )
+          .first;
+      final mcpBar = tester.widget<LinearProgressIndicator>(
+        find.descendant(of: mcpCell, matching: find.byType(LinearProgressIndicator)),
+      );
+      expect((mcpBar.valueColor as AlwaysStoppedAnimation<Color>).value, series[4]);
+      // 个人档对两家家族都问过（not_configured 回落），团队档自动换到 Z.AI。
+      expect(
+        entLog.where((e) => e.$2 == 'team-coding-plan').map((e) => e.$1),
+        ['bigmodel', 'zai'],
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('团队卡跟着「GLM Coding Plan」开关：关掉个人卡后团队卡不出、也不再探测', (tester) async {
+      final storage = _ScriptedSecureStorage();
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+      await prefs.saveUsageQuickSettings(
+        externalEntries: const [],
+        layout: const UsageQuickLayoutPrefs(hidden: {kUsageCardOfficialCoding}),
+      );
+      // 纯团队形态：开关开着时本来会探测团队档，用来证明关掉开关后
+      // 团队探测也一并停掉（不是靠「个人档有数据」顺带跳过）。
+      final entLog = <(String, String)>[];
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          scriptedChannel(entLog, pureTeam: true, teamEnt: teamSnapshot),
+        ),
+        prefs: prefs,
+      );
+      await openSheet(tester, app: app);
+
+      expect(find.byKey(const ValueKey('usage-quick-official-card')), findsNothing);
+      expect(find.byKey(const ValueKey('usage-quick-team-card')), findsNothing);
+      expect(
+        entLog.where((e) => e.$2 != 'start-plan'),
+        isEmpty,
+        reason: '关掉官方卡片就不该再发官方请求——团队探测也算',
+      );
+
+      // 自定义列表仍是两行官方卡：团队卡不另设开关
+      await tester.tap(find.byKey(const ValueKey('usage-quick-config')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('usage-diy-row-$kUsageCardOfficialCoding')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('usage-diy-row-$kUsageCardOfficialStart')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('团队'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('英文：纯团队账号只出团队卡，标题与额度名不残留中文', (tester) async {
+      L10n.setTestLocale('en-US');
+      L10n.collectMissing = true;
+      addTearDown(L10n.resetForTest);
+      final entLog = <(String, String)>[];
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          scriptedChannel(entLog, pureTeam: true, teamEnt: teamSnapshot),
+        ),
+      );
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+
+      final teamCard = find.byKey(const ValueKey('usage-quick-team-card'));
+      expect(teamCard, findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('usage-quick-official-card')),
+        findsNothing,
+        reason: '英文下同样：纯团队账号不画恒空的个人卡',
+      );
+      expect(find.text('当前账号暂无官方套餐额度数据'), findsNothing);
+      expect(
+        find.descendant(of: teamCard, matching: find.text('Team')),
+        findsOneWidget,
+      );
+      for (final label in ['5 hours', 'Weekly', 'Tool calls', 'ZCode MCP']) {
+        expect(
+          find.descendant(of: teamCard, matching: find.text(label)),
+          findsOneWidget,
+          reason: '英文团队卡：$label',
+        );
+      }
+      expect(L10n.missingTranslations, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+
+    testWidgets('纯团队账号：只出团队卡，不画恒空的个人卡（也不闪「暂无套餐额度」）', (tester) async {
+      final entLog = <(String, String)>[];
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          scriptedChannel(entLog, pureTeam: true, teamEnt: teamSnapshot),
+        ),
+      );
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+
+      expect(
+        find.byKey(const ValueKey('usage-quick-official-card')),
+        findsNothing,
+        reason: '团队账号的个人档恒空，团队卡顶替它的位置',
+      );
+      expect(find.text('当前账号暂无官方套餐额度数据'), findsNothing);
+      final teamCard = find.byKey(const ValueKey('usage-quick-team-card'));
+      expect(teamCard, findsOneWidget);
+      expect(
+        find.descendant(of: teamCard, matching: find.text('团队')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('纯团队账号：团队探测在途时个人卡按加载态画，不先闪空态文案', (tester) async {
+      final pendingTeam = Completer<dynamic>();
+      final bridge = _UsageBridge(
+        _UsageChannel((channel, method, args) async {
+          if (method == 'getEntitlementSnapshot') {
+            final p = (args.first as Map).cast<String, dynamic>();
+            final access = (p['accountAccess'] as Map).cast<String, dynamic>();
+            final mode = '${access['mode']}';
+            if (mode == 'team-coding-plan') return pendingTeam.future;
+            if (mode == 'start-plan') {
+              return {'authenticated': true, 'unavailableReason': 'no_plan'};
+            }
+            return {'authenticated': true, 'unavailableReason': 'not_configured'};
+          }
+          return null;
+        }),
+      );
+      final app = _FakeUsageApp(bridge: bridge);
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+
+      expect(
+        find.byKey(const ValueKey('usage-quick-official-card')),
+        findsOneWidget,
+        reason: '团队探测还没回来，个人卡先占位按加载态画',
+      );
+      expect(find.text('正在拉取官方额度…'), findsOneWidget);
+      expect(
+        find.text('当前账号暂无官方套餐额度数据'),
+        findsNothing,
+        reason: '不能先闪一句自相矛盾的「暂无套餐额度」再被团队卡顶掉',
+      );
+      expect(find.byKey(const ValueKey('usage-quick-team-card')), findsNothing);
+
+      pendingTeam.complete(teamSnapshot);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byKey(const ValueKey('usage-quick-team-card')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('usage-quick-official-card')),
+        findsNothing,
+        reason: '团队卡有数据后顶替个人卡的位置',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('多账号：纯团队账号的个人卡也让位给团队卡（逐账号判断）', (tester) async {
+      final storage = _ScriptedSecureStorage();
+      final accountStore = AccountStore(storage: storage);
+      final mainId = await accountStore.save(
+        jwt: 'jwt-z1-main',
+        provider: 'bigmodel',
+        identity: 'z1-main-uid',
+      );
+      await accountStore.renameAccount(mainId, '主号');
+      final altId = await accountStore.save(
+        jwt: 'jwt-z1-alt',
+        provider: 'bigmodel',
+        identity: 'z1-alt-uid',
+      );
+      await accountStore.renameAccount(altId, '备用号');
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+
+      final mainLog = <(String, String)>[];
+      final altLog = <(String, String)>[];
+      final mainBridge = _UsageBridge(scriptedChannel(mainLog));
+      final altBridge = _UsageBridge(
+        scriptedChannel(altLog, pureTeam: true, teamEnt: teamSnapshot),
+      );
+      final app = _FakeUsageApp(
+        bridge: mainBridge,
+        prefs: prefs,
+        accountStore: accountStore,
+        activeAccountId: mainId,
+        onlineBridgesByAccount: {mainId: mainBridge, altId: altBridge},
+      );
+      await openSheet(tester, app: app, size: const Size(375, 2400));
+
+      expect(
+        find.byKey(ValueKey('usage-quick-official-coding-$mainId')),
+        findsOneWidget,
+        reason: '个人档账号的个人卡照常',
+      );
+      expect(
+        find.byKey(ValueKey('usage-quick-official-coding-$altId')),
+        findsNothing,
+        reason: '纯团队账号的个人卡让位',
+      );
+      expect(teamCardOf(altId), findsOneWidget);
+      expect(
+        find.descendant(of: teamCardOf(altId), matching: find.text('团队')),
+        findsOneWidget,
+      );
+      expect(find.text('当前账号暂无官方套餐额度数据'), findsNothing);
+      // 主号个人档在线有数据（BigModel）：同一家的团队档不问，只问 Z.AI 一次。
+      expect(
+        mainLog.where((e) => e.$2 == 'team-coding-plan').map((e) => e.$1),
+        ['zai'],
+      );
+      expect(
+        altLog.where((e) => e.$2 == 'team-coding-plan').map((e) => e.$1),
+        ['bigmodel'],
+        reason: '备用号个人档两家都没有数据，从默认家族问起',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('多账号：家族是用户选定的，纯团队账号的个人卡同样不让位', (tester) async {
+      final storage = _ScriptedSecureStorage();
+      final accountStore = AccountStore(storage: storage);
+      final mainId = await accountStore.save(
+        jwt: 'jwt-pin-main',
+        provider: 'bigmodel',
+        identity: 'pin-main-uid',
+      );
+      await accountStore.renameAccount(mainId, '主号');
+      final altId = await accountStore.save(
+        jwt: 'jwt-pin-alt',
+        provider: 'bigmodel',
+        identity: 'pin-alt-uid',
+      );
+      await accountStore.renameAccount(altId, '备用号');
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+      await prefs.saveUsageQuickSettings(
+        externalEntries: const [],
+        layout: const UsageQuickLayoutPrefs(codingScope: 'bigmodel'),
+      );
+
+      final mainBridge = _UsageBridge(scriptedChannel(<(String, String)>[]));
+      final altBridge = _UsageBridge(
+        scriptedChannel(
+          <(String, String)>[],
+          pureTeam: true,
+          teamEnt: teamSnapshot,
+        ),
+      );
+      final app = _FakeUsageApp(
+        bridge: mainBridge,
+        prefs: prefs,
+        accountStore: accountStore,
+        activeAccountId: mainId,
+        onlineBridgesByAccount: {mainId: mainBridge, altId: altBridge},
+      );
+      await openSheet(tester, app: app, size: const Size(375, 2400));
+
+      expect(
+        find.byKey(ValueKey('usage-quick-official-coding-$altId')),
+        findsOneWidget,
+        reason: '多账号同样：家族是用户选定的，个人卡上的切换入口不能丢',
+      );
+      expect(teamCardOf(altId), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('多账号：BigModel 团队＋Z.AI 个人的账号两张卡都在（逐账号判断）', (tester) async {
+      final storage = _ScriptedSecureStorage();
+      final accountStore = AccountStore(storage: storage);
+      final mainId = await accountStore.save(
+        jwt: 'jwt-mix-main',
+        provider: 'bigmodel',
+        identity: 'mix-main-uid',
+      );
+      await accountStore.renameAccount(mainId, '主号');
+      final altId = await accountStore.save(
+        jwt: 'jwt-mix-alt',
+        provider: 'bigmodel',
+        identity: 'mix-alt-uid',
+      );
+      await accountStore.renameAccount(altId, '备用号');
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+
+      final mainLog = <(String, String)>[];
+      final altLog = <(String, String)>[];
+      final mainBridge = _UsageBridge(scriptedChannel(mainLog));
+      final altBridge = _UsageBridge(
+        scriptedChannel(
+          altLog,
+          individualOnZaiOnly: true,
+          teamEnt: teamSnapshot,
+        ),
+      );
+      final app = _FakeUsageApp(
+        bridge: mainBridge,
+        prefs: prefs,
+        accountStore: accountStore,
+        activeAccountId: mainId,
+        onlineBridgesByAccount: {mainId: mainBridge, altId: altBridge},
+      );
+      await openSheet(tester, app: app, size: const Size(375, 2400));
+
+      expect(
+        find.byKey(ValueKey('usage-quick-official-coding-$mainId')),
+        findsOneWidget,
+      );
+      expect(teamCardOf(mainId), findsNothing, reason: '个人档账号没有团队卡');
+      expect(
+        find.byKey(ValueKey('usage-quick-official-coding-$altId')),
+        findsOneWidget,
+        reason: 'Z.AI 的个人档照常出卡',
+      );
+      expect(
+        teamCardOf(altId),
+        findsOneWidget,
+        reason: 'BigModel 的团队套餐不被同账号 Z.AI 的个人档挤掉',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('团队卡刷新失败：留住上一份但画灰点＋「团队 · 缓存于…」；恢复后回到实时', (tester) async {
+      var teamMode = 'ok';
+      final bridge = _UsageBridge(
+        _UsageChannel((channel, method, args) async {
+          if (method == 'getEntitlementSnapshot') {
+            final p = (args.first as Map).cast<String, dynamic>();
+            final access = (p['accountAccess'] as Map).cast<String, dynamic>();
+            final mode = '${access['mode']}';
+            if (mode == 'team-coding-plan') {
+              if (teamMode == 'fail') throw StateError('offline');
+              return teamSnapshot;
+            }
+            if (mode == 'start-plan') {
+              return {'authenticated': true, 'unavailableReason': 'no_plan'};
+            }
+            return {'authenticated': true, 'unavailableReason': 'not_configured'};
+          }
+          return null;
+        }),
+      );
+      final app = _FakeUsageApp(bridge: bridge);
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+
+      final teamCard = find.byKey(const ValueKey('usage-quick-team-card'));
+      expect(teamCard, findsOneWidget);
+      final colors = tester.element(teamCard).colors;
+      expect(dotColorOf(tester, teamCard), colors.success);
+      expect(
+        find.descendant(of: teamCard, matching: find.textContaining('缓存于')),
+        findsNothing,
+      );
+
+      // 断网后刷新一次：团队探测失败，留住的旧数据不能冒充刚取到的实时额度。
+      teamMode = 'fail';
+      await tester.tap(find.byKey(const ValueKey('usage-quick-refresh')));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(teamCard, findsOneWidget, reason: '刷新失败也留住上一份数据');
+      expect(
+        find.descendant(of: teamCard, matching: find.text('剩余 75.0%')),
+        findsOneWidget,
+      );
+      expect(dotColorOf(tester, teamCard), colors.foregroundSubtlest,
+          reason: '刷新失败的状态点降到与个人卡缓存态同一档');
+      expect(
+        find.descendant(of: teamCard, matching: find.textContaining('缓存于')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: teamCard, matching: find.textContaining('团队')),
+        findsOneWidget,
+        reason: '徽标槽只有一个：降级成缓存态时「团队」二字不能被挤掉',
+      );
+
+      // 恢复：探测成功 → 回到实时绿点、缓存标记消失。
+      teamMode = 'ok';
+      await tester.tap(find.byKey(const ValueKey('usage-quick-refresh')));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(dotColorOf(tester, teamCard), colors.success);
+      expect(
+        find.descendant(of: teamCard, matching: find.textContaining('缓存于')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('单账号→多账号切换后刷新钮可用（单账号团队槽不复位就永久禁用）', (tester) async {
+      final storage = _ScriptedSecureStorage();
+      final accountStore = AccountStore(storage: storage);
+      final accA = await accountStore.save(
+        jwt: 'jwt-z3-a',
+        provider: 'bigmodel',
+        identity: 'z3-a-uid',
+      );
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+
+      final pendingTeam = Completer<dynamic>();
+      var multi = false;
+      final bridge = _UsageBridge(
+        _UsageChannel((channel, method, args) async {
+          if (method == 'getEntitlementSnapshot') {
+            final p = (args.first as Map).cast<String, dynamic>();
+            final access = (p['accountAccess'] as Map).cast<String, dynamic>();
+            final mode = '${access['mode']}';
+            if (mode == 'team-coding-plan') {
+              // 单账号这一轮的团队探测永远不回；多账号分支正常应答。
+              if (!multi) return pendingTeam.future;
+              return {'authenticated': true, 'unavailableReason': 'no_plan'};
+            }
+            if (mode == 'start-plan') {
+              return {'authenticated': true, 'unavailableReason': 'no_plan'};
+            }
+            return {'authenticated': true, 'unavailableReason': 'not_configured'};
+          }
+          return null;
+        }),
+      );
+      final bridges = <String, BridgeSession>{accA: bridge};
+      final app = _FakeUsageApp(
+        bridge: bridge,
+        accountStore: accountStore,
+        prefs: prefs,
+        activeAccountId: accA,
+        onlineBridgesByAccount: bridges,
+      );
+      await openSheet(tester, app: app);
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const ValueKey('usage-quick-refresh')))
+            .onPressed,
+        isNull,
+        reason: '单账号团队探测还在途',
+      );
+
+      // 弹层开着时登录第二账号 → 走多账号分支。
+      multi = true;
+      final accB = await accountStore.save(
+        jwt: 'jwt-z3-b',
+        provider: 'bigmodel',
+        identity: 'z3-b-uid',
+      );
+      bridges[accB] = bridge;
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const ValueKey('usage-quick-refresh')))
+            .onPressed,
+        isNotNull,
+        reason: '进入多账号分支必须复位单账号团队槽，否则 _anyLoading 恒真',
+      );
+
+      pendingTeam.complete(null);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('百分比口径：缺失显示「--」、一律保留一位小数', (tester) async {
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          _UsageChannel((channel, method, args) async {
+            if (method == 'getEntitlementSnapshot') {
+              final p = (args.first as Map).cast<String, dynamic>();
+              final access = (p['accountAccess'] as Map).cast<String, dynamic>();
+              if ('${access['mode']}' != 'individual-coding-plan') {
+                return {'authenticated': true, 'unavailableReason': 'no_plan'};
+              }
+              return {
+                'authenticated': true,
+                'quota': {
+                  'level': 'pro',
+                  'limits': [
+                    // 已用 89.6% → 剩 10.4%：一位小数照实写「10.4%」。
+                    {'type': 'TOKENS_LIMIT', 'unit': 3, 'number': 5, 'percentage': 89.6},
+                    // percentage 缺失 → 展示「--」，进度条按 0 画。
+                    {'type': 'TOKENS_LIMIT', 'unit': 6},
+                    // 已用 90.4% → 剩 9.6%：<10 留一位小数。
+                    {'type': 'TIME_LIMIT', 'unit': 5, 'number': 1, 'percentage': 90.4},
+                  ],
+                },
+              };
+            }
+            return null;
+          }),
+        ),
+      );
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+
+      final codingCard = find.byKey(const ValueKey('usage-quick-official-card'));
+      expect(
+        find.descendant(of: codingCard, matching: find.text('剩余 10.4%')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: codingCard, matching: find.text('剩余 --')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: codingCard, matching: find.text('剩余 9.6%')),
+        findsOneWidget,
+      );
+      final weeklyCell = find
+          .ancestor(
+            of: find.descendant(of: codingCard, matching: find.text('每周')),
+            matching: find.byType(Column),
+          )
+          .first;
+      final weeklyBar = tester.widget<LinearProgressIndicator>(
+        find.descendant(
+          of: weeklyCell,
+          matching: find.byType(LinearProgressIndicator),
+        ),
+      );
+      expect(weeklyBar.value, 0);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('重置时间显示到几点几分：非当日带日期＋时分，放百分比行右端；同行两格进度条对齐', (
+      tester,
+    ) async {
+      // 2026-12-07 用户实测反馈：额度的重置时间要显示到几点几分。
+      final now = DateTime.now();
+      String two(int v) => v.toString().padLeft(2, '0');
+      final todayHm = '${two(23)}:59';
+      final otherDay = DateTime(now.year, now.month, now.day, 9, 5)
+          .add(const Duration(days: 3));
+      final otherText = '${two(otherDay.month)}-${two(otherDay.day)} 09:05';
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          _UsageChannel((channel, method, args) async {
+            if (method == 'getEntitlementSnapshot') {
+              final p = (args.first as Map).cast<String, dynamic>();
+              final access = (p['accountAccess'] as Map).cast<String, dynamic>();
+              if ('${access['mode']}' != 'individual-coding-plan') {
+                return {'authenticated': true, 'unavailableReason': 'no_plan'};
+              }
+              return {
+                'authenticated': true,
+                'quota': {
+                  'level': 'pro',
+                  'limits': [
+                    // 当日重置：只给时分。
+                    {
+                      'type': 'TOKENS_LIMIT',
+                      'unit': 3,
+                      'number': 5,
+                      'percentage': 58,
+                      'nextResetTime':
+                          DateTime(now.year, now.month, now.day, 23, 59)
+                              .millisecondsSinceEpoch,
+                    },
+                    // 跨天重置：日期＋时分。
+                    {
+                      'type': 'TOKENS_LIMIT',
+                      'unit': 6,
+                      'percentage': 30,
+                      'nextResetTime': otherDay.millisecondsSinceEpoch,
+                    },
+                  ],
+                },
+              };
+            }
+            return null;
+          }),
+        ),
+      );
+      app.uiPrefs.markMemoryReady();
+      // 组件测试用的是方块字：每个字符占一个字宽，时间文字约 124dp（真字体约
+      // 63dp）。所以分三档宽度验：宽屏＝百分比与时间同一行、时间贴格子右缘；
+      // 常规与窄屏大字＝时间折到下一行，两格进度条仍对齐、不溢出。
+      await openSheet(tester, app: app, size: const Size(560, 900));
+      final codingCard = find.byKey(const ValueKey('usage-quick-official-card'));
+
+      Finder _bar(String label) => find.descendant(
+            of: find
+                .ancestor(
+                  of: find.descendant(of: codingCard, matching: find.text(label)),
+                  matching: find.byType(Column),
+                )
+                .first,
+            matching: find.byType(LinearProgressIndicator),
+          );
+      double barTop(String label) => tester.getRect(_bar(label)).top;
+
+      void expectTexts() {
+        // 百分比一律一位小数。
+        expect(
+          find.descendant(of: codingCard, matching: find.text('剩余 42.0%')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: codingCard, matching: find.text('剩余 70.0%')),
+          findsOneWidget,
+        );
+        // 重置时间到分钟：当日只给时分，非当日日期＋时分。
+        expect(
+          find.descendant(of: codingCard, matching: find.text(todayHm)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: codingCard, matching: find.text(otherText)),
+          findsOneWidget,
+          reason: '非当日要带时分，不能只给日期',
+        );
+      }
+
+      final timeFinder = find.descendant(
+        of: codingCard,
+        matching: find.text(otherText),
+      );
+      final weeklyPctFinder = find.descendant(
+        of: codingCard,
+        matching: find.text('剩余 70.0%'),
+      );
+
+      // 宽屏：百分比与时间同一行，时间贴着格子右缘（与进度条右端对齐），
+      // 不另占一行把格子撑高。
+      expectTexts();
+      final timeRect = tester.getRect(timeFinder);
+      final pctRect = tester.getRect(weeklyPctFinder);
+      final barRect = tester.getRect(_bar('每周'));
+      expect(
+        (timeRect.right - barRect.right).abs(),
+        lessThan(0.5),
+        reason: '时间矩形 $timeRect；进度条矩形 $barRect；百分比矩形 $pctRect',
+      );
+      expect(
+        (timeRect.center.dy - pctRect.center.dy).abs(),
+        lessThan(1),
+        reason: '时间与百分比同一行：$timeRect / $pctRect',
+      );
+      expect(barTop('5 小时'), barTop('每周'));
+      expect(tester.takeException(), isNull);
+
+      // 常规宽度（375）：方块字下放不下，时间折到下一行；两格进度条仍对齐
+      // （格子高度取较高的一格），不溢出。
+      tester.view.physicalSize = const Size(375, 806);
+      await tester.pumpAndSettle();
+      expectTexts();
+      final wrapped = tester.getRect(timeFinder);
+      expect(
+        wrapped.top,
+        greaterThanOrEqualTo(tester.getRect(weeklyPctFinder).bottom - 1),
+        reason: '放不下时时间折到下一行：$wrapped',
+      );
+      expect(barTop('5 小时'), barTop('每周'));
+      expect(tester.takeException(), isNull);
+
+      // 窄屏＋大字：同样折行、两格进度条仍对齐、不溢出。
+      tester.view.physicalSize = const Size(320, 640);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      expectTexts();
+      expect(barTop('5 小时'), barTop('每周'));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('缓存快照：percentage 缺失的窗口不落缓存（不冒充 0%）', (tester) async {
+      final storage = _ScriptedSecureStorage();
+      final accountStore = AccountStore(storage: storage);
+      final accId = await accountStore.save(
+        jwt: 'jwt-missing-pct',
+        provider: 'bigmodel',
+        identity: 'missing-pct-uid',
+      );
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+      final app = _SwitchingUsageApp(
+        bridge: _UsageBridge(
+          _UsageChannel((channel, method, args) async {
+            if (method == 'getEntitlementSnapshot') {
+              final p = (args.first as Map).cast<String, dynamic>();
+              final access = (p['accountAccess'] as Map).cast<String, dynamic>();
+              if ('${access['mode']}' != 'individual-coding-plan') {
+                return {'authenticated': true, 'unavailableReason': 'no_plan'};
+              }
+              return {
+                'authenticated': true,
+                'quota': {
+                  'level': 'pro',
+                  'limits': [
+                    {'type': 'TOKENS_LIMIT', 'unit': 3, 'number': 5, 'percentage': 40},
+                    {'type': 'TOKENS_LIMIT', 'unit': 6},
+                  ],
+                },
+              };
+            }
+            return null;
+          }),
+        ),
+        accountStore: accountStore,
+        prefs: prefs,
+      )..currentAccountId = accId;
+      await openSheet(tester, app: app);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      final cached = prefs.officialQuotaFor(accId);
+      expect(cached, isNotNull);
+      expect(
+        cached!.windows.map((w) => w.label),
+        ['5 小时'],
+        reason: '拿不到 percentage 的窗口不进缓存，避免离线时冒充「已用尽」',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('团队探测异常时留一行 debugPrint（不带账号标识）', (tester) async {
+      final messages = <String>[];
+      final originalDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null) messages.add(message);
+      };
+
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(
+          _UsageChannel((channel, method, args) async {
+            if (method == 'getEntitlementSnapshot') {
+              final p = (args.first as Map).cast<String, dynamic>();
+              final access = (p['accountAccess'] as Map).cast<String, dynamic>();
+              final mode = '${access['mode']}';
+              if (mode == 'team-coding-plan') throw StateError('offline');
+              if (mode == 'start-plan') {
+                return {'authenticated': true, 'unavailableReason': 'no_plan'};
+              }
+              return {'authenticated': true, 'unavailableReason': 'not_configured'};
+            }
+            return null;
+          }),
+        ),
+      );
+      try {
+        app.uiPrefs.markMemoryReady();
+        await openSheet(tester, app: app);
+      } finally {
+        // 只归零不改值：基础库调试变量必须在测试体结束前复位，
+        // 框架不认 tearDown 里才复位（debugAssertAllFoundationVarsUnset）。
+        debugPrint = originalDebugPrint;
+      }
+
+      final teamLogs = messages
+          .where((m) => m.contains('team quota probe'))
+          .toList();
+      expect(
+        teamLogs,
+        hasLength(1),
+        reason: '团队号首载失败既无提示也无日志，至少要留一行',
+      );
+      expect(teamLogs.single.contains('offline'), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('速览「工具调用」只取每月那条；旧叫法不再出现', (tester) async {
+      final entLog = <(String, String)>[];
+      final app = _FakeUsageApp(
+        bridge: _UsageBridge(scriptedChannel(entLog, weeklyToolFirst: true)),
+      );
+      app.uiPrefs.markMemoryReady();
+      await openSheet(tester, app: app);
+
+      final codingCard = find.byKey(const ValueKey('usage-quick-official-card'));
+      for (final label in ['5 小时', '每周', '工具调用']) {
+        expect(
+          find.descendant(of: codingCard, matching: find.text(label)),
+          findsOneWidget,
+          reason: '官方叫法：$label',
+        );
+      }
+      for (final old in ['5 小时窗口', '每周配额', '每月工具调用', 'MCP 额度']) {
+        expect(find.text(old), findsNothing, reason: '旧叫法不应再出现：$old');
+      }
+      expect(
+        find.descendant(of: codingCard, matching: find.text('剩余 90.0%')),
+        findsOneWidget,
+        reason: '每月那条：100-10',
+      );
+      expect(
+        find.descendant(of: codingCard, matching: find.text('剩余 20.0%')),
+        findsNothing,
+        reason: '不是排在前面的旧形态那条',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('缓存快照与线上一致：官方叫法、工具调用取每月那条（离线时不退回旧叫法）', (tester) async {
+      final storage = _ScriptedSecureStorage();
+      final accountStore = AccountStore(storage: storage);
+      final accId = await accountStore.save(
+        jwt: 'jwt-team-cache',
+        provider: 'bigmodel',
+        identity: 'team-cache-uid',
+      );
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+      final entLog = <(String, String)>[];
+      final app = _SwitchingUsageApp(
+        bridge: _UsageBridge(scriptedChannel(entLog, weeklyToolFirst: true)),
+        accountStore: accountStore,
+        prefs: prefs,
+      )..currentAccountId = accId;
+      await openSheet(tester, app: app);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      final cached = prefs.officialQuotaFor(accId);
+      expect(cached, isNotNull, reason: '在线读到额度后应落缓存');
+      // 标签＝官方叫法；色槽按官方 --color-usage-chart-1/2/3/5（MCP＝4 号槽）。
+      expect(
+        cached!.windows.map(
+          (w) =>
+              '${w.label}=${w.remainingPercent.toStringAsFixed(0)}=${w.colorSlot}',
+        ),
+        ['5 小时=60=0', '每周=70=1', '工具调用=90=2', 'ZCode MCP=95=4'],
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('多账号：只有有团队套餐的账号出团队卡', (tester) async {
+      final storage = _ScriptedSecureStorage();
+      final accountStore = AccountStore(storage: storage);
+      final mainId = await accountStore.save(
+        jwt: 'jwt-team-main',
+        provider: 'bigmodel',
+        identity: 'team-main-uid',
+      );
+      await accountStore.renameAccount(mainId, '主号');
+      final altId = await accountStore.save(
+        jwt: 'jwt-team-alt',
+        provider: 'bigmodel',
+        identity: 'team-alt-uid',
+      );
+      await accountStore.renameAccount(altId, '备用号');
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+
+      final mainLog = <(String, String)>[];
+      final altLog = <(String, String)>[];
+      final mainBridge = _UsageBridge(
+        scriptedChannel(mainLog, pureTeam: true, teamEnt: teamSnapshot),
+      );
+      final altBridge = _UsageBridge(scriptedChannel(altLog));
+      final app = _FakeUsageApp(
+        bridge: mainBridge,
+        prefs: prefs,
+        accountStore: accountStore,
+        activeAccountId: mainId,
+        onlineBridgesByAccount: {mainId: mainBridge, altId: altBridge},
+      );
+      await openSheet(
+        tester,
+        app: app,
+        size: const Size(375, 2400),
+      );
+
+      expect(teamCardOf(mainId), findsOneWidget);
+      expect(teamCardOf(altId), findsNothing, reason: '备用号没有团队套餐就不出卡');
+      expect(
+        find.descendant(
+          of: teamCardOf(mainId),
+          matching: find.text('GLM Coding Pro · 主号'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: teamCardOf(mainId), matching: find.text('团队')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(ValueKey('usage-quick-official-coding-$mainId')),
+        findsNothing,
+        reason: '纯团队账号的个人卡让位给团队卡',
+      );
+      expect(mainLog.where((e) => e.$2 == 'team-coding-plan'), isNotEmpty);
+      expect(
+        altLog.where((e) => e.$2 == 'team-coding-plan').map((e) => e.$1),
+        ['zai'],
+        reason: '备用号的个人档在线有数据（BigModel）：同一家的团队档不问，只问 Z.AI',
+      );
+      expect(tester.takeException(), isNull);
+
+      // 按账号关掉主号的个人卡并刷新 → 主号的团队卡跟着消失、不再探测；
+      // 备用号的个人卡没关，同一家的团队档仍不问。
+      mainLog.clear();
+      altLog.clear();
+      await app.uiPrefs.setUsageQuickLayout(
+        UsageQuickLayoutPrefs(
+          order: [
+            usageCardOfficialCodingId(mainId),
+            usageCardOfficialStartId(mainId),
+            usageCardOfficialCodingId(altId),
+            usageCardOfficialStartId(altId),
+          ],
+          hidden: {usageCardOfficialCodingId(mainId)},
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('usage-quick-refresh')));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(teamCardOf(mainId), findsNothing, reason: '团队卡跟着个人卡的开关');
+      expect(mainLog.where((e) => e.$2 == 'team-coding-plan'), isEmpty,
+          reason: '关掉的账号不发官方请求——团队探测也算');
+      expect(altLog.where((e) => e.$2 == 'team-coding-plan').map((e) => e.$1),
+          ['zai'],
+          reason: '备用号个人档有数据（BigModel）：只问 Z.AI 的团队档');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('换账号刷新期间不残留上一个账号的团队卡', (tester) async {
+      final storage = _ScriptedSecureStorage();
+      final accountStore = AccountStore(storage: storage);
+      final accA = await accountStore.save(
+        jwt: 'jwt-team-a',
+        provider: 'bigmodel',
+        identity: 'team-a-uid',
+      );
+      final prefs = UiPrefs(storage: storage);
+      await prefs.load();
+
+      final pendingTeam = Completer<dynamic>();
+      var switched = false;
+      final entLog = <(String, String)>[];
+      final bridge = _UsageBridge(
+        _UsageChannel((channel, method, args) async {
+          if (method == 'getEntitlementSnapshot') {
+            final p = (args.first as Map).cast<String, dynamic>();
+            final access = (p['accountAccess'] as Map).cast<String, dynamic>();
+            final mode = '${access['mode']}';
+            entLog.add(('${access['accountType']}', mode));
+            if (mode == 'team-coding-plan') {
+              // 甲号有团队套餐；换到乙号后它的团队探测先挂着不到达
+              if (!switched) return teamSnapshot;
+              return pendingTeam.future;
+            }
+            if (mode == 'start-plan') {
+              return {'authenticated': true, 'unavailableReason': 'no_plan'};
+            }
+            // 两只账号都是纯团队形态：个人档 not_configured，团队档才有数据。
+            return {'authenticated': true, 'unavailableReason': 'not_configured'};
+          }
+          if (method == 'getCodingPlanUsageSnapshot') {
+            return {
+              'summary': {'totalTokens': 1240000, 'peakTokens': 418000},
+            };
+          }
+          return null;
+        }),
+      );
+      final app = _SwitchingUsageApp(
+        bridge: bridge,
+        accountStore: accountStore,
+        prefs: prefs,
+      )..currentAccountId = accA;
+      await openSheet(tester, app: app);
+      expect(find.byKey(const ValueKey('usage-quick-team-card')), findsOneWidget);
+
+      // 换号：删掉甲号、登录乙号（没有团队套餐），新账号的团队探测迟迟不到
+      await accountStore.removeAccount(accA);
+      final accB = await accountStore.save(
+        jwt: 'jwt-team-b',
+        provider: 'bigmodel',
+        identity: 'team-b-uid',
+      );
+      switched = true;
+      app.currentAccountId = accB;
+      app.rev++;
+      app.notifyListeners();
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      // 先确认乙号的团队探测已经发出、且还没应答（甲号在默认家族一次命中，
+      // 不触发换家族，所以甲号只探过一次）。
+      expect(
+        entLog.where((e) => e.$2 == 'team-coding-plan'),
+        hasLength(2),
+        reason: '乙号的团队探测已发出（甲号一次＋乙号一次）',
+      );
+      expect(pendingTeam.isCompleted, isFalse);
+      expect(
+        find.byKey(const ValueKey('usage-quick-team-card')),
+        findsNothing,
+        reason: '甲号的团队额度不能挂在乙号名下——换账号就不留上一份数据',
+      );
+
+      pendingTeam.complete({'authenticated': true, 'unavailableReason': 'no_plan'});
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byKey(const ValueKey('usage-quick-team-card')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('usage-quick-official-card')),
+        findsOneWidget,
+        reason: '乙号的个人卡照常',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    // 真字体采集：纯团队账号的团队卡（浅／深／英文／窄屏大字）、刷新失败
+    // 后的缓存态（浅／深）、跨家族组合下个人卡与团队卡同屏（浅）。游览管线
+    // 是方块字，排版结论只能从这些图上由视觉子代理出。字体不可得时只跑
+    // 逻辑。
+    group('真字体采集：速览团队卡', () {
+      var fontsLoaded = false;
+      setUpAll(() async {
+        await loadRealFonts();
+        // setUpAll 之后再取——main() 体先于 setUpAll 执行，早取恒假。
+        fontsLoaded = realFontsLoaded;
+      });
+
+      final now = DateTime.now();
+      int msIn(Duration d) => now.add(d).millisecondsSinceEpoch;
+      Map<String, dynamic> withReset(Map<String, dynamic> snap) => {
+        'authenticated': true,
+        'quota': {
+          'level': 'pro',
+          'limits': [
+            {
+              'type': 'CREDIT_LIMIT',
+              'unit': 3,
+              'number': 5,
+              'percentage': 25,
+              'nextResetTime': msIn(const Duration(hours: 2, minutes: 5)),
+            },
+            {
+              'type': 'CREDIT_LIMIT',
+              'unit': 6,
+              'percentage': 55,
+              'nextResetTime': msIn(const Duration(days: 3)),
+            },
+            {
+              'type': 'TIME_LIMIT',
+              'unit': 5,
+              'number': 1,
+              'percentage': 10,
+              'nextResetTime': msIn(const Duration(days: 20)),
+            },
+          ],
+        },
+        'mcpQuota': {
+          'aggregate': {
+            'percentage': 5,
+            'nextResetTime': msIn(const Duration(hours: 9)),
+          },
+        },
+      };
+
+      for (final spec in [
+        (tag: 'light', brightness: Brightness.light, locale: null, scale: 1.0, size: const Size(375, 806)),
+        (tag: 'dark', brightness: Brightness.dark, locale: null, scale: 1.0, size: const Size(375, 806)),
+        (tag: 'en-light', brightness: Brightness.light, locale: 'en-US', scale: 1.0, size: const Size(375, 806)),
+        (tag: '320x13-light', brightness: Brightness.light, locale: null, scale: 1.3, size: const Size(320, 640)),
+        (tag: '320x13-en-light', brightness: Brightness.light, locale: 'en-US', scale: 1.3, size: const Size(320, 640)),
+        // BigModel 团队＋Z.AI 个人：个人卡（自动换到 Z.AI）与团队卡同屏。
+        (tag: 'mixed-light', brightness: Brightness.light, locale: null, scale: 1.0, size: const Size(375, 806)),
+      ]) {
+        testWidgets('采集·速览团队卡（${spec.tag}）', (tester) async {
+          tester.view.physicalSize = spec.size;
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.reset);
+          tester.platformDispatcher.textScaleFactorTestValue = spec.scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            const MethodChannel('companion/timezone'),
+            (_) async => 'Asia/Shanghai',
+          );
+          addTearDown(() {
+            tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+              const MethodChannel('companion/timezone'),
+              null,
+            );
+          });
+          final locale = spec.locale;
+          if (locale != null) {
+            L10n.setTestLocale(locale);
+            addTearDown(L10n.resetForTest);
+          }
+
+          final mixed = spec.tag == 'mixed-light';
+          // 刷新失败后的缓存态：团队请求抛错，上一份数据留用。
+          var teamFails = false;
+          final bridge = _UsageBridge(
+            _UsageChannel((channel, method, args) async {
+              if (method == 'getEntitlementSnapshot') {
+                final p = (args.first as Map).cast<String, dynamic>();
+                final access = (p['accountAccess'] as Map).cast<String, dynamic>();
+                final fam = '${access['accountType']}';
+                final mode = '${access['mode']}';
+                if (mode == 'team-coding-plan') {
+                  if (teamFails) throw StateError('offline');
+                  return withReset(teamSnapshot);
+                }
+                if (mode == 'start-plan') {
+                  return {'authenticated': true, 'unavailableReason': 'no_plan'};
+                }
+                if (mixed && fam == 'zai') {
+                  return {
+                    'authenticated': true,
+                    'quota': {
+                      'level': 'pro',
+                      'limits': [
+                        {
+                          'type': 'TOKENS_LIMIT',
+                          'unit': 3,
+                          'number': 5,
+                          'percentage': 40,
+                          'nextResetTime': msIn(const Duration(hours: 3)),
+                        },
+                        {
+                          'type': 'TOKENS_LIMIT',
+                          'unit': 6,
+                          'percentage': 70,
+                          'nextResetTime': msIn(const Duration(days: 2)),
+                        },
+                      ],
+                    },
+                  };
+                }
+                // 纯团队账号：个人档 not_configured，团队卡才采集得到。
+                return {
+                  'authenticated': true,
+                  'unavailableReason': 'not_configured',
+                };
+              }
+              if (method == 'getCodingPlanUsageSnapshot') {
+                return {
+                  'summary': {'totalTokens': 1240000, 'peakTokens': 418000},
+                };
+              }
+              return null;
+            }),
+          );
+          final app = _FakeUsageApp(bridge: bridge);
+          app.uiPrefs.markMemoryReady();
+          late BuildContext ctx;
+          await tester.pumpWidget(
+            RepaintBoundary(
+              key: realFontShotKey,
+              child: AppStateScope(
+                app: app,
+                child: MaterialApp(
+                  debugShowCheckedModeBanner: false,
+                  theme: reviewTheme(spec.brightness),
+                  home: Scaffold(
+                    body: Builder(
+                      builder: (context) {
+                        ctx = context;
+                        return ElevatedButton(
+                          key: const ValueKey('open-team-shot'),
+                          onPressed: () => showUsageQuickSheet(
+                            ctx,
+                            externalClient: ExternalQuotaClient(),
+                          ),
+                          child: const Text('open'),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.tap(find.byKey(const ValueKey('open-team-shot')));
+          for (var i = 0; i < 12; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+
+          final teamCard = find.byKey(const ValueKey('usage-quick-team-card'));
+          expect(teamCard, findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('usage-quick-official-card')),
+            mixed ? findsOneWidget : findsNothing,
+            reason: mixed ? '跨家族组合两张卡同屏' : '纯团队账号个人卡让位',
+          );
+          expect(tester.takeException(), isNull);
+          if (fontsLoaded) {
+            await snapWithRealFonts(tester, 'quickteam-${spec.tag}');
+          }
+
+          // 缓存态：断网后刷新，团队卡留住上一份、降级成灰点＋缓存标记。
+          // 徽标变长（「团队 · 缓存于 …」），各宽度档与英文都要看得到。
+          if (!mixed) {
+            teamFails = true;
+            await tester.tap(find.byKey(const ValueKey('usage-quick-refresh')));
+            for (var i = 0; i < 12; i++) {
+              await tester.pump(const Duration(milliseconds: 100));
+            }
+            expect(teamCard, findsOneWidget);
+            expect(
+              find.descendant(
+                of: teamCard,
+                matching: find.textContaining(
+                  spec.locale == null ? '缓存于' : 'Cached',
+                ),
+              ),
+              findsOneWidget,
+            );
+            expect(tester.takeException(), isNull);
+            if (fontsLoaded) {
+              // 真字体下才有意义：缓存标记比其余徽标长，标题不得被它挤到
+              // 出省略号（320 宽＋大字下曾被截成「GLM Codin…」）。
+              final title = tester.renderObject<RenderParagraph>(
+                find.descendant(
+                  of: teamCard,
+                  matching: find.text('GLM Coding Pro'),
+                ),
+              );
+              expect(
+                title.didExceedMaxLines,
+                isFalse,
+                reason: '缓存标记放不下时应当折行，而不是截标题',
+              );
+              await snapWithRealFonts(tester, 'quickteam-stale-${spec.tag}');
+            }
+          }
+        });
+      }
     });
   });
 }

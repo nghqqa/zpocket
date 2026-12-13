@@ -2,6 +2,7 @@
 // ＋内存安全存储，种子三个账号——主账号两台电脑（一台此刻连着、一台实际
 // 在别的账号下在线）、工作账号一台电脑（可连接）、一个没有电脑的账号；
 // 可选加一台「账号已删除」的旧电脑。概览、相位与建档可注入，改绑/连接计数。
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -116,6 +117,13 @@ class WiringApp extends AppState {
   })>[];
   bool throwRebindOnAdd = false;
 
+  /// 改指失败（registry 返回 false）／激活抛错——「设为当前」的失败提示用。
+  bool failReconnect = false;
+  Object? activateError;
+
+  /// 改指在途闸门：挂住「改指已落到档案、连接还没回来」的等待期。
+  Completer<void>? reconnectGate;
+
   @override
   List<DeviceProfile> profiles = const [];
 
@@ -150,6 +158,29 @@ class WiringApp extends AppState {
   ) async {
     reconnects++;
     lastReconnect = (profile, target);
+    if (failReconnect) return false;
+    // 与真实注册表同口径：改指先落档案（旧 sid 换新 sid、活跃指针跟过去），
+    // 再等连接回来——等待期界面上该是新卡而不是旧卡。
+    final newSid = target.deviceSid;
+    if (newSid != null && newSid.isNotEmpty) {
+      final updated = profile.retarget(
+        deviceSid: newSid,
+        accountId: target.accountId,
+        deviceName: target.deviceName,
+      );
+      profiles = [
+        for (final p in profiles)
+          if (p.deviceSid == profile.deviceSid) updated else p,
+      ];
+      activeProfile = updated;
+      if (!activateKeepsPhase) phases[newSid] = LinkPhase.online;
+      if (target.accountId != null) {
+        await accountStore.setLastUsed(target.accountId!);
+      }
+      notifyListeners();
+    }
+    final gate = reconnectGate;
+    if (gate != null) await gate.future;
     return true;
   }
 
@@ -157,9 +188,15 @@ class WiringApp extends AppState {
   Future<void> activate(DeviceProfile profile) async {
     activates++;
     lastActivated = profile;
+    if (activateError != null) throw activateError!;
     activeProfile = profile;
     if (!activateKeepsPhase) {
       phases[profile.deviceSid] = LinkPhase.online;
+    }
+    // 真实注册表在激活收尾同步当前账号指针（_syncCurrentAccount）——夹具必须
+    // 同口径，否则「改指成功但账号指针没跟着走」类缺陷测不出来。
+    if (profile is AccountV2Profile && profile.accountId != null) {
+      await accountStore.setLastUsed(profile.accountId!);
     }
     notifyListeners();
   }

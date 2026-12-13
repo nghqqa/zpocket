@@ -21,6 +21,8 @@ import 'dart:io';
 
 import 'usage_format.dart' show findQuotaLimit;
 
+import 'test_network_policy.dart';
+
 /// 单个时间窗/配额条（例如 5 小时窗口、7 天额度、每周额度）。
 class ExternalQuotaWindow {
   const ExternalQuotaWindow({
@@ -1180,6 +1182,10 @@ class ExternalQuotaClient {
     Map<String, String> headers,
     Duration totalTimeout,
   ) async {
+    // 测试环境默认传输不访问非回环地址（生产环境恒放行）：判定先于建连。
+    if (!directOriginAllowedByDefault(uri)) {
+      throw const SocketException('测试环境默认传输不访问非回环地址');
+    }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     var timedOut = false;
     final deadline = Timer(totalTimeout, () {

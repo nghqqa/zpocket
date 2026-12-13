@@ -496,7 +496,7 @@ void main() {
       expect(drafts.removed, ['t1'], reason: '只清真正删除的任务');
     });
 
-    test('F11：批量删归档按三分清理——failed（删除失败、任务仍在）的草稿不误清', () async {
+    test('批量删归档按三分清理——failed（删除失败、任务仍在）的草稿不误清', () async {
       final app = AppState();
       final stack = _ProbeStack('sid-arch2')
         ..model = _readyModel(const [])

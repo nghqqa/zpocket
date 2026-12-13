@@ -3,12 +3,14 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide Text;
 
+import '../core/assistant_preview_cards.dart';
 import '../core/localized_text.dart';
 import '../core/l10n.dart';
 import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../state/app_state_scope.dart';
 import 'app_widgets.dart';
+import 'assistant_pdf_preview_cards.dart';
 import 'conversation_search.dart' show findSearchMatchRanges;
 import 'conversation_session_opener.dart';
 import 'file_preview.dart';
@@ -142,19 +144,20 @@ class AssistantText extends StatelessWidget {
   final String text;
   final bool streaming;
 
-  /// 上下呼吸边距（默认 6）；收起态外置正文紧贴轮尾文件卡时传小值
-  /// （用户拍板 2026-10-24 五轮：正文→卡的间距堆栈里正文自身底边距
-  /// 占 6dp，外部实例清零由外层 Padding 统一控制节奏）。
+  /// 上下呼吸边距（默认 6）；收起态外置正文紧贴轮尾文件卡时传小值。
   final double verticalPadding;
 
-  /// 验收③：::visualize 指令卡片取本轮 fileChanges 用（所属轮
-  /// turnHeader 行与 sessionId）；缺省=null 不解析指令（旧行为）。
+  /// ::visualize 指令卡片取本轮 fileChanges 用（所属轮 turnHeader 行与 sessionId）。
   final String? sessionId;
   final Map<String, dynamic>? header;
 
-  /// 搜索命中词级高亮（优化批 #25）：非空=搜索激活，正文从
-  /// markdown 渲染切换为纯文本预览（markdown 源文本+命中词底色）；
-  /// 关闭搜索或关键词为空即恢复 markdown 渲染。
+  /// Agent PDF 卡片只在每轮最新终态正文开启；正文来源不含计划工具文本。
+  final String? pdfPreviewText;
+  final bool showPdfCards;
+  final AssistantPdfPreviewCache? pdfPreviewCache;
+  final String? workspacePath;
+  final String logEpoch;
+
   final String? searchQuery;
   final bool searchUseRegex;
   final RegExp? searchCompiledRegex;
@@ -165,6 +168,11 @@ class AssistantText extends StatelessWidget {
     this.verticalPadding = 6,
     this.sessionId,
     this.header,
+    this.pdfPreviewText,
+    this.showPdfCards = false,
+    this.pdfPreviewCache,
+    this.workspacePath,
+    this.logEpoch = '',
     this.searchQuery,
     this.searchUseRegex = false,
     this.searchCompiledRegex,
@@ -172,91 +180,147 @@ class AssistantText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 官方：空正文不渲染占位（进度由工作条/思考条表达）。
     if (text.isEmpty) return const SizedBox.shrink();
-    final codeHighlight = AppStateScope.of(context)
-        .uiPrefs
-        .codeHighlightEnabled;
+    final app = AppStateScope.of(context);
+    final workspace =
+        workspacePath ?? '${app.activeWorkspace?['workspacePath'] ?? ''}';
+    final cache = pdfPreviewCache;
+    final needsHome =
+        cache != null &&
+        app.phase == LinkPhase.online &&
+        workspace.isNotEmpty &&
+        (text.toLowerCase().contains('.pdf') ||
+            text.contains('zcode-file-citation')) &&
+        (text.contains('~/') || text.contains(r'~\'));
+    if (needsHome) {
+      return FutureBuilder<String?>(
+        future: cache.hostHome(
+          app,
+          workspace,
+          AssistantPdfPreviewCache.scopeKey(
+            app,
+            workspace,
+            sessionId ?? '',
+            logEpoch,
+          ),
+        ),
+        builder: (context, snapshot) =>
+            _buildContent(context, app, workspace, snapshot.data),
+      );
+    }
+    return _buildContent(context, app, workspace, null);
+  }
+
+  Widget _buildContent(
+    BuildContext context,
+    AppState app,
+    String workspace,
+    String? hostHomePath,
+  ) {
+    final codeHighlight = app.uiPrefs.codeHighlightEnabled;
+    final cache = pdfPreviewCache;
+
+    Future<void> openPdf(String path) {
+      if (app.phase != LinkPhase.online) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr('当前未连接电脑，无法预览 PDF'))),
+        );
+        return Future.value();
+      }
+      final reference = resolveAssistantPdfReference(
+        path,
+        workspacePath: workspace,
+        hostHomePath: hostHomePath,
+      );
+      if (reference == null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(tr('PDF 路径无效或不受支持'))));
+        return Future.value();
+      }
+      return cache!.open(context, reference);
+    }
+
     return Padding(
       padding: EdgeInsets.symmetric(vertical: verticalPadding),
       child: Align(
         alignment: Alignment.centerLeft,
         child: ConstrainedBox(
-          // 640 对齐官方 max-w 量级；折叠屏展开态按屏宽 94% 收口，
-          // 避免宽屏正文被 640 卡住右侧空一截（对抗审查 C#27）。
           constraints: BoxConstraints(
             maxWidth: MediaQuery.sizeOf(context).width * 0.94 > 640
                 ? 640
                 : MediaQuery.sizeOf(context).width * 0.94,
           ),
-          // 稳定行渲染缓存（优化批 #8）：文本/流式态/高亮开关/搜索词
-          // 未变时复用上次子树，跳过 MarkdownBody 全文重解析（宽屏约
-          // 束在缓存外，尺寸变化经约束传导仍会重排）。
-          // 键里的 header 由实例身份换成 rowId/
-          // entityId 值——turnHeader 每次 upsert（文件变更/轮状态迁移）
-          // 都换新实例，同轮全部 AssistantText 缓存被击穿=全文重解析，
-          // 而 header 实际只被 VisualizeCard 读这两个值。
-          // 亮度掺键——span 里的命中
-          // 底色/前景色在祖先 build 烘焙，主题切换（浅↔深）时 cacheKey
-          // 不含亮度会复用旧主题配色的子树。
-          child: CachedContent(
-            cacheKey: [
-              text,
-              streaming,
-              codeHighlight,
-              sessionId,
-              header?['rowId'],
-              header?['entityId'],
-              searchQuery,
-              searchUseRegex,
-              searchCompiledRegex,
-              Theme.of(context).brightness,
-            ],
-            // 空关键词按无高亮处理——页面在搜索开启
-            // 且输入为空时传 ''（非 null），缺非空守卫会让全部助手正文
-            // 从 markdown 降级纯文本（与 UserBubble 的 isNotEmpty 守卫
-            // 及上方注释契约对齐）。
-            childBuilder: () => (searchQuery != null &&
-                    searchQuery!.trim().isNotEmpty)
-                // 搜索激活预览（优化批 #25）：markdown 源文本直出+
-                // 命中词底色高亮（不改 MarkdownView 内部——关闭搜索
-                // 即恢复原渲染）。
-                ? Text.rich(
-                    key: const ValueKey('search-highlight-preview'),
-                    TextSpan(
-                      children: buildSearchHighlightSpans(
-                        text,
-                        searchQuery!,
-                        useRegex: searchUseRegex,
-                        compiledRegex: searchCompiledRegex,
-                        base: TextStyle(
-                          fontSize: AppType.uiBase,
-                          height: 1.6,
-                          color: context.colors.foreground,
-                        ),
-                        hit: TextStyle(
-                          fontSize: AppType.uiBase,
-                          height: 1.6,
-                          color: context.colors.foreground,
-                          backgroundColor: context.colors.brandAccent
-                              .withValues(alpha: AppAlpha.mid),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CachedContent(
+                cacheKey: [
+                  text,
+                  streaming,
+                  codeHighlight,
+                  sessionId,
+                  header?['rowId'],
+                  header?['entityId'],
+                  workspace,
+                  hostHomePath,
+                  searchQuery,
+                  searchUseRegex,
+                  searchCompiledRegex,
+                  Theme.of(context).brightness,
+                ],
+                childBuilder: () {
+                  final searching =
+                      searchQuery != null && searchQuery!.trim().isNotEmpty;
+                  final direct =
+                      sessionId == null || header == null || searching;
+                  final projection = direct
+                      ? buildAssistantPdfProjection(
+                          text,
+                          workspacePath: workspace,
+                          hostHomePath: hostHomePath,
+                          streaming: streaming,
+                        )
+                      : null;
+                  final visibleText = searching
+                      ? projection!.plainText
+                      : (projection?.visibleText ?? text);
+                  if (searching) {
+                    return Text.rich(
+                      key: const ValueKey('search-highlight-preview'),
+                      TextSpan(
+                        children: buildSearchHighlightSpans(
+                          visibleText,
+                          searchQuery!,
+                          useRegex: searchUseRegex,
+                          compiledRegex: searchCompiledRegex,
+                          base: TextStyle(
+                            fontSize: AppType.uiBase,
+                            height: 1.6,
+                            color: context.colors.foreground,
+                          ),
+                          hit: TextStyle(
+                            fontSize: AppType.uiBase,
+                            height: 1.6,
+                            color: context.colors.foreground,
+                            backgroundColor: context.colors.brandAccent
+                                .withValues(alpha: AppAlpha.mid),
+                          ),
                         ),
                       ),
-                    ),
-                    translate: false,
-                  )
-                : Column(
+                      translate: false,
+                    );
+                  }
+                  return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      // 验收③：::visualize 指令位渲染成可点卡片（官方
-                      // gen-ui 引用；桌面投影沙箱，手机=点卡经 fileChanges
-                      // 取全文进渲染页）。无指令=单段直渲染（零开销路径）。
-                      if (sessionId == null || header == null)
+                      if (direct)
                         MarkdownView(
-                          data: text,
+                          data: visibleText,
                           streaming: streaming,
                           codeHighlightEnabled: codeHighlight,
+                          onOpenPdf: cache == null ? null : openPdf,
                         )
                       else ...[
                         for (final seg in parseVisualizeSegments(text))
@@ -267,16 +331,34 @@ class AssistantText extends StatelessWidget {
                                   header: header,
                                 )
                               : MarkdownView(
-                                  data: seg.text ?? '',
+                                  data: buildAssistantPdfProjection(
+                                    seg.text ?? '',
+                                    workspacePath: workspace,
+                                    hostHomePath: hostHomePath,
+                                    streaming: streaming,
+                                  ).visibleText,
                                   streaming: streaming,
                                   codeHighlightEnabled: codeHighlight,
+                                  onOpenPdf: cache == null ? null : openPdf,
                                 ),
                       ],
-                      // 轮尾操作行（2026-10-23 桌面对齐批）：复制/赞/踩/分支
-                      // 收敛到轮尾 TurnTailActions（桌面同款仅轮末渲染）——
-                      // 段级不再单独放复制钮。
                     ],
-                  ),
+                  );
+                },
+              ),
+              if (showPdfCards &&
+                  cache != null &&
+                  sessionId != null &&
+                  workspace.isNotEmpty)
+                AssistantPdfPreviewCards(
+                  text: pdfPreviewText ?? text,
+                  workspacePath: workspace,
+                  sessionId: sessionId!,
+                  logEpoch: logEpoch,
+                  header: header,
+                  cache: cache,
+                ),
+            ],
           ),
         ),
       ),

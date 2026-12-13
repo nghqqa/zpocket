@@ -10,7 +10,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import 'channel_client.dart';
-import '../core/payload_guard.dart' show intOf;
+import '../core/payload_guard.dart' show intOf, intOrZero, mapOf;
 import 'protocol_drift.dart';
 import 'id.dart';
 import 'companion_client.dart';
@@ -1076,13 +1076,22 @@ class ConversationTransport {
     Map<String, dynamic> target,
   ) => sendCommand(sessionId, 'forkAssistant', {'target': target});
 
+  /// 编辑用户消息并重发（4.1.2 `workspaceMode?: 'preserve'|'rewind'`）：
+  /// 默认或 `'preserve'` 保持旧载荷不下发 `workspaceMode`（兼容旧桌面）；
+  /// 仅 `'rewind'` 时下发，由服务端先做文件回退预检。
+  /// [replacementKind] 为官方 4.1.x 起的新客户端显式类型；调用方按新文本
+  /// 解析后传入，缺省保持旧客户端兼容语义（不得自行猜类型）。
   Future<dynamic> editUserQuery(
     String sessionId,
     Map<String, dynamic> target,
-    String newText,
-  ) => sendCommand(sessionId, 'editUserQuery', {
+    String newText, {
+    String? workspaceMode,
+    String? replacementKind,
+  }) => sendCommand(sessionId, 'editUserQuery', {
     'target': target,
     'newText': newText,
+    'replacementKind': ?replacementKind,
+    if (workspaceMode == 'rewind') 'workspaceMode': 'rewind',
   });
 
   Future<dynamic> applyFileRewind(
@@ -1652,6 +1661,73 @@ class ConversationTransport {
     ], timeout: const Duration(seconds: 8));
     if (res is! List) return const [];
     return res.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList();
+  }
+}
+
+/// Agent 文件预览卡的 Host 文件服务。频道连接本身绑定当前会话的
+/// local/remote Host；这些官方方法只接收 path，不另造 workspaceIdentity 参数。
+extension ConversationHostFilePreview on ConversationTransport {
+  Future<List<Map<String, dynamic>>> hostCheckFilesExist(
+    List<String> paths,
+  ) async {
+    if (paths.isEmpty) return const [];
+    if (paths.length > 15) throw ArgumentError.value(paths.length, 'paths');
+    final res = await _channels.call(Channels.file, 'checkFilesExist', [
+      {'paths': paths},
+    ], timeout: const Duration(seconds: 15));
+    if (res is! List) throw const FormatException('file.checkFilesExist');
+    return res
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>?> hostFileStat(String path) async {
+    final res = await _channels.call(Channels.file, 'stat', [
+      {'path': path},
+    ], timeout: const Duration(seconds: 15));
+    if (res == null) return null;
+    if (res is! Map) throw const FormatException('file.stat');
+    return Map<String, dynamic>.from(res);
+  }
+
+  Future<Uint8List> hostFileReadRange(
+    String path, {
+    required int offset,
+    required int length,
+  }) async {
+    if (offset < 0 || length <= 0 || length > 1024 * 1024) {
+      throw ArgumentError('invalid file range');
+    }
+    final res = await _channels.call(Channels.file, 'readFileRange', [
+      {'path': path, 'offset': offset, 'length': length},
+    ], timeout: const Duration(seconds: 30));
+    if (res is Uint8List) return res;
+    if (res is List) {
+      try {
+        return Uint8List.fromList(res.cast<int>());
+      } on Object {
+        throw const FormatException('file.readFileRange bytes');
+      }
+    }
+    throw const FormatException('file.readFileRange bytes');
+  }
+
+  Future<Uint8List> hostFileLegacyPreview(String path, int maxBytes) async {
+    final res = await _channels.call(Channels.file, 'readMediaPreview', [
+      {'path': path, 'maxBytes': maxBytes},
+    ], timeout: const Duration(seconds: 30));
+    if (res is! Map || res['dataBase64'] is! String) {
+      throw const FormatException('file.readMediaPreview');
+    }
+    return base64Decode(res['dataBase64'] as String);
+  }
+
+  Future<String?> hostHomePath() async {
+    final res = await _channels.call(Channels.system, 'info', []);
+    if (res is! Map) return null;
+    final home = '${res['homedir'] ?? ''}'.trim();
+    return home.isEmpty ? null : home;
   }
 }
 
@@ -3648,7 +3724,9 @@ class ConversationState extends ChangeNotifier {
       }
       if (deltas is List) {
         for (final d in deltas) {
-          if (d is Map) _applyDelta(d.cast<String, dynamic>());
+          if (d is Map) {
+            _applyDelta(d.cast<String, dynamic>(), frameSeq: toSeq);
+          }
         }
         // 帧尾统一物化追加缓冲（notifyListeners 前，UI 只见终值）。
         _flushAllAppends();
@@ -3685,9 +3763,51 @@ class ConversationState extends ChangeNotifier {
     void Function(String line)? onLog,
   ]) {
     snapshot = snap;
-    if (_pendingPatch != null) {
-      snapshot = {...snap, ..._pendingPatch!};
-      _pendingPatch = null;
+    if (_pendingPatches.isNotEmpty) {
+      // 与工作流帧缓冲同口径：快照是权威基底，只回放不早于快照、且同一
+      // 投影的补丁帧。早于快照的帧已含在快照里，整块叠加会把此后被改掉
+      // 的字段翻回旧值（已移除的 run 复活、控制态回退）；换 logEpoch 的帧
+      // 属于上一个投影；序号归零的重建基底视同比一切缓冲都新。
+      final pending = List<_PendingPatch>.of(_pendingPatches);
+      _pendingPatches.clear();
+      final snapEpoch = snap['logEpoch'] as String?;
+      if (toSeq > 0) {
+        final applied = <String, dynamic>{};
+        var touched = false;
+        for (final p in pending) {
+          final sameEpoch =
+              p.epoch == null || snapEpoch == null || p.epoch == snapEpoch;
+          if (!sameEpoch || p.seq < toSeq) continue;
+          applied.addAll(p.patch);
+          touched = true;
+        }
+        if (touched) snapshot = {...snap, ...applied};
+      }
+    }
+    if (_pendingWorkflowDeltas != null) {
+      final pending = _pendingWorkflowDeltas!;
+      final pendingEpoch = _pendingWorkflowDeltasEpoch;
+      _pendingWorkflowDeltas = null;
+      _pendingWorkflowDeltasEpoch = null;
+      // 快照是权威基底：只回放**不早于快照**的缓冲帧。比快照旧的帧再叠加会把
+      // 已完成/已移除的 run 翻回旧状态（completed→running、usage 回退、已删
+      // run 复活）；换 logEpoch 的帧属于上一个投影，toSeq 归零的重建基底视同
+      // 比一切缓冲都新——两种情况整体丢弃。
+      final snapEpoch = snap['logEpoch'] as String?;
+      final sameEpoch =
+          pendingEpoch == null ||
+          snapEpoch == null ||
+          pendingEpoch == snapEpoch;
+      if (sameEpoch && toSeq > 0) {
+        for (final p in pending) {
+          if (p.seq < toSeq) continue;
+          if (p.delta['op'] == 'workflowRun.updated') {
+            _applyWorkflowRunUpdated(p.delta);
+          } else if (p.delta['op'] == 'workflowRun.removed') {
+            _applyWorkflowRunRemoved(p.delta);
+          }
+        }
+      }
     }
     seq = toSeq;
     logEpoch = snap['logEpoch'] as String?;
@@ -3719,7 +3839,9 @@ class ConversationState extends ChangeNotifier {
     }
   }
 
-  void _applyDelta(Map<String, dynamic> delta) {
+  /// [frameSeq]：所属增量帧的 toSeq——pre-snapshot 工作流帧缓冲据此在快照
+  /// 落地时判断「是否比快照新」。
+  void _applyDelta(Map<String, dynamic> delta, {int? frameSeq}) {
     switch (delta['op']) {
       case 'row.appended':
         // 非 row.delta 的行操作前先物化缓冲——保序（缓冲中的追加
@@ -3784,26 +3906,245 @@ class ConversationState extends ChangeNotifier {
           if (snapshot != null) {
             snapshot = {...snapshot!, ...patch.cast<String, dynamic>()};
           } else {
-            // Patch arrived before the initial snapshot — buffer and
-            // merge when the snapshot lands (otherwise config/queue/
-            // control updates are silently lost).
-            _pendingPatch = {
-              ...?_pendingPatch,
-              ...patch.cast<String, dynamic>(),
-            };
+            // Patch arrived before the initial snapshot — buffer it per
+            // frame and merge, when the snapshot lands, only the frames
+            // not older than it (otherwise config/queue/control updates
+            // arriving after the snapshot was generated are lost).
+            _pendingPatches.add(
+              _PendingPatch(frameSeq ?? 0, logEpoch, patch.cast()),
+            );
+            if (_pendingPatches.length > _maxPendingPatches) {
+              _pendingPatches.removeAt(0);
+            }
+            // 整份 workflowRuns 随补丁到达＝此前的一切缓冲工作流帧都被它
+            // 盖过：不清空会在快照落地时把更旧的帧重放到它上面。
+            if (patch.containsKey('workflowRuns')) {
+              _pendingWorkflowDeltas = null;
+              _pendingWorkflowDeltasEpoch = null;
+            }
           }
         }
+        break;
+      case 'workflowRun.updated':
+        _applyWorkflowRunUpdated(delta, frameSeq: frameSeq);
+        break;
+      case 'workflowRun.removed':
+        _applyWorkflowRunRemoved(delta, frameSeq: frameSeq);
         break;
     }
   }
 
-  Map<String, dynamic>? _pendingPatch;
+  static String _workflowEntryKey(Map<String, dynamic> entry) {
+    final ord = intOf(entry['ordinal']) ?? entry['ordinal'] ?? '';
+    return '${entry['siteId'] ?? ''}\u0000$ord';
+  }
+
+  /// 对齐官方 `isCompleteWorkflowRunHeader`：新建 run 必须具备非空 status、
+  /// usage Map 与非负整数 lastEventSequence，防止不完整局部增量插入半残 run。
+  static bool _isCompleteWorkflowRunHeader(Map<String, dynamic> run) {
+    final status = run['status'];
+    if (status is! String || status.trim().isEmpty) return false;
+    if (run['usage'] is! Map) return false;
+    final lastSeq = intOf(run['lastEventSequence']);
+    if (lastSeq == null || lastSeq < 0) return false;
+    return true;
+  }
+
+  static List<Map<String, dynamic>> _workflowEntryList(Object? raw) {
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map) item.cast<String, dynamic>(),
+    ];
+  }
+
+  static List<Map<String, dynamic>> _removeWorkflowEntries(
+    List<Map<String, dynamic>> entries,
+    Object? rawRemoved,
+  ) {
+    final removed = _workflowEntryList(rawRemoved);
+    if (removed.isEmpty || entries.isEmpty) return entries;
+    final keys = {for (final r in removed) _workflowEntryKey(r)};
+    return entries.where((e) => !keys.contains(_workflowEntryKey(e))).toList();
+  }
+
+  static List<Map<String, dynamic>> _upsertWorkflowEntries(
+    List<Map<String, dynamic>> entries,
+    Object? rawUpserts,
+  ) {
+    final upserts = _workflowEntryList(rawUpserts);
+    if (upserts.isEmpty) return entries;
+    final next = List<Map<String, dynamic>>.from(entries);
+    final idxByKey = <String, int>{};
+    for (var i = 0; i < next.length; i++) {
+      idxByKey[_workflowEntryKey(next[i])] = i;
+    }
+    for (final item in upserts) {
+      final key = _workflowEntryKey(item);
+      final idx = idxByKey[key];
+      if (idx == null) {
+        idxByKey[key] = next.length;
+        next.add(Map<String, dynamic>.from(item));
+      } else {
+        next[idx] = Map<String, dynamic>.from(item);
+      }
+    }
+    return next;
+  }
+
+  static Map<String, dynamic>? _reduceWorkflowRunUpdated(
+    Map<String, dynamic>? existingWf,
+    Map<String, dynamic> delta,
+  ) {
+    final runId = '${delta['runId'] ?? ''}'.trim();
+    if (runId.isEmpty) return null;
+    final runs = _workflowEntryList(existingWf?['runs']).toList();
+    final curRev = intOf(existingWf?['revision']) ?? 0;
+    final deltaRev = intOf(delta['revision']) ?? 0;
+    final nextRev = deltaRev > curRev ? deltaRev : curRev;
+    final idx = runs.indexWhere((r) => '${r['runId'] ?? ''}' == runId);
+    final rawRun = delta['run'];
+    if (idx < 0) {
+      if (rawRun is Map) {
+        final runMap = Map<String, dynamic>.from(rawRun.cast<String, dynamic>());
+        final rawId = '${runMap['runId'] ?? ''}'.trim();
+        if (rawId.isEmpty || rawId != runId) {
+          runMap['runId'] = runId;
+        }
+        if (_isCompleteWorkflowRunHeader(runMap)) {
+          runMap['actors'] = _workflowEntryList(delta['actors'])
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          runMap['nodes'] = _workflowEntryList(delta['nodes'])
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          runs.add(runMap);
+        }
+      }
+      return {'revision': nextRev, 'runs': runs};
+    }
+    final nextRun = Map<String, dynamic>.from(runs[idx]);
+    if (rawRun is Map) {
+      nextRun.addAll(rawRun.cast<String, dynamic>());
+      final rawId = '${nextRun['runId'] ?? ''}'.trim();
+      if (rawId.isEmpty) nextRun['runId'] = runId;
+    }
+    final cleared = delta['cleared'];
+    if (cleared is List) {
+      for (final k in cleared) {
+        if (k is String) nextRun.remove(k);
+      }
+    }
+    final origActors = _workflowEntryList(runs[idx]['actors']);
+    final origNodes = _workflowEntryList(runs[idx]['nodes']);
+    final nextActors = _upsertWorkflowEntries(
+      _removeWorkflowEntries(origActors, delta['removedActors']),
+      delta['actors'],
+    );
+    final nextNodes = _upsertWorkflowEntries(
+      _removeWorkflowEntries(origNodes, delta['removedNodes']),
+      delta['nodes'],
+    );
+    if (nextRun.containsKey('actors') ||
+        delta['actors'] != null ||
+        delta['removedActors'] != null) {
+      nextRun['actors'] = nextActors;
+    }
+    if (nextRun.containsKey('nodes') ||
+        delta['nodes'] != null ||
+        delta['removedNodes'] != null) {
+      nextRun['nodes'] = nextNodes;
+    }
+    runs[idx] = nextRun;
+    return {'revision': nextRev, 'runs': runs};
+  }
+
+  static Map<String, dynamic>? _reduceWorkflowRunRemoved(
+    Map<String, dynamic>? existingWf,
+    Map<String, dynamic> delta,
+  ) {
+    final runId = '${delta['runId'] ?? ''}'.trim();
+    if (runId.isEmpty) return null;
+    final runs = _workflowEntryList(existingWf?['runs'])
+        .where((r) => '${r['runId'] ?? ''}' != runId)
+        .toList();
+    final curRev = intOf(existingWf?['revision']) ?? 0;
+    final deltaRev = intOf(delta['revision']) ?? 0;
+    final nextRev = deltaRev > curRev ? deltaRev : curRev;
+    return {'revision': nextRev, 'runs': runs};
+  }
+
+  /// 对齐官方 `applyWorkflowRunUpdated`：增量创建或合并单个 workflowRun，处理
+  /// `cleared`、`removedActors`/`removedNodes` 与 `actors`/`nodes` 按
+  /// `(siteId, ordinal)` upsert；快照落地前与 `state.updated` 同口径缓冲。
+  void _applyWorkflowRunUpdated(
+    Map<String, dynamic> delta, {
+    int? frameSeq,
+  }) {
+    final snap = snapshot;
+    if (snap == null) {
+      // 快照前的工作流帧一律进带序号的帧缓冲，快照落地后回放到权威
+      // 基底上——折进补丁缓冲会绕过新旧守卫。
+      _bufferPendingWorkflowDelta(delta, frameSeq);
+      return;
+    }
+    final existingWf = snap['workflowRuns'] is Map
+        ? (snap['workflowRuns'] as Map).cast<String, dynamic>()
+        : null;
+    final nextWf = _reduceWorkflowRunUpdated(existingWf, delta);
+    if (nextWf == null) return;
+    snapshot = {...snap, 'workflowRuns': nextWf};
+  }
+
+  /// 对齐官方 `applyWorkflowRunRemoved`。
+  void _applyWorkflowRunRemoved(
+    Map<String, dynamic> delta, {
+    int? frameSeq,
+  }) {
+    final snap = snapshot;
+    if (snap == null) {
+      _bufferPendingWorkflowDelta(delta, frameSeq);
+      return;
+    }
+    final existingWf = snap['workflowRuns'] is Map
+        ? (snap['workflowRuns'] as Map).cast<String, dynamic>()
+        : null;
+    final nextWf = _reduceWorkflowRunRemoved(existingWf, delta);
+    if (nextWf == null) return;
+    snapshot = {...snap, 'workflowRuns': nextWf};
+  }
+
+  /// 快照落地前缓冲的 `state.updated` 补丁，逐帧记下所属帧序号与当时的
+  /// logEpoch，供快照落地时判断「是否不早于快照、是否同一投影」。
+  final List<_PendingPatch> _pendingPatches = [];
+
+  /// pre-snapshot 补丁缓冲上限：超限丢最旧（最旧的也最先被快照盖过）。
+  static const int _maxPendingPatches = 64;
+
+  /// pre-snapshot 工作流帧缓冲上限：条目含 run 片段与 actors/nodes 数组，
+  /// 无快照的旧缓存种子路径下长时间并行工作流会无限累积。
+  static const int _maxPendingWorkflowDeltas = 256;
+  List<_PendingWorkflowDelta>? _pendingWorkflowDeltas;
+  String? _pendingWorkflowDeltasEpoch;
+
+  /// 缓冲一条尚未落地的工作流帧：记下所属帧的 toSeq 与当时的 logEpoch，
+  /// 供快照落地时判断「是否比快照新、是否同一投影」。超限丢最旧。
+  void _bufferPendingWorkflowDelta(Map<String, dynamic> delta, int? frameSeq) {
+    final buf = _pendingWorkflowDeltas ??= [];
+    if (buf.isEmpty) _pendingWorkflowDeltasEpoch = logEpoch;
+    if (buf.length >= _maxPendingWorkflowDeltas) {
+      buf.removeAt(0);
+    }
+    buf.add(_PendingWorkflowDelta(frameSeq ?? 0, delta));
+  }
 
   /// resync/resubscribe 换代丢弃未落地的 pre-snapshot patch：旧 patch 叠到
   /// 新快照会把上一个投影的 config/queue/control 混进权威快照
   /// （官方 recovery 同样丢弃本地临时拼装，只认新基底）。
   void clearPendingPatch() {
-    _pendingPatch = null;
+    _pendingPatches.clear();
+    _pendingWorkflowDeltas = null;
+    _pendingWorkflowDeltasEpoch = null;
   }
 
   // 追加缓冲（rowId → path → StringBuffer）。
@@ -3984,7 +4325,7 @@ class ConversationState extends ChangeNotifier {
     if (historyExhausted || rows.isEmpty) return false;
     final first = firstRowId;
     if (first == null) return true;
-    // payload 守卫（fullsweep-1108 #4 余漏）：String rowId 形态漂移
+    // payload 守卫：String rowId 形态漂移
     // 不得击穿 build 期读取——intOf 与 chatItemKey 同源。
     final oldest = intOf(rows.first['rowId']);
     if (oldest == null) return true;
@@ -4066,6 +4407,41 @@ class ConversationState extends ChangeNotifier {
   Map<String, dynamic>? get plan =>
       (snapshot?['plan'] as Map?)?.cast<String, dynamic>();
 
+  Map<String, dynamic>? get activitySummaryDismissed =>
+      mapOf(snapshot?['activitySummaryDismissed']);
+
+  Map<String, dynamic>? get activityAvatarDismissed =>
+      mapOf(snapshot?['activityAvatarDismissed']);
+
+  /// null=完整历史数量未知；旧桌面缺字段时由投影用已观察成功兜底。
+  int? get completedActivityCount => intOf(snapshot?['completedActivityCount']);
+
+  /// 已结束的子代理列表（完整历史目录仍由 sessionSubagents 游标查询）。
+  List<Map<String, dynamic>> get subagentsEndedList {
+    final subs = snapshot?['subagents'];
+    if (subs is! Map) return const [];
+    final ended = subs['ended'];
+    if (ended is! List) return const [];
+    return ended
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  int get endedSubagentTotal {
+    final subs = snapshot?['subagents'];
+    return subs is Map ? intOrZero(subs['endedTotal']) : 0;
+  }
+
+  /// （4.1.2 `latestFileChanges?: TurnHeader | null`）：快照与
+  /// `state.updated` 顶层投影无损保留（含 files/additions/deletions/state/
+  /// version/discontinuous 及目标 rowId/entityId/actions）；null 或旧桌面
+  /// 缺席时返回 null，不自创本地缓存。
+  Map<String, dynamic>? get latestFileChanges {
+    final raw = snapshot?['latestFileChanges'];
+    return raw is Map ? raw.cast<String, dynamic>() : null;
+  }
+
   /// inputRouting: {mode: startNow|enqueue|guide|reject|choice, reasonCode?}
   String get inputRoutingMode =>
       (snapshot?['inputRouting'] as Map?)?['mode'] as String? ?? 'startNow';
@@ -4092,4 +4468,22 @@ class ConversationState extends ChangeNotifier {
 
   bool get runtimeInitializationFailed =>
       runtimeInitialization?['status'] == 'failed';
+}
+
+/// pre-snapshot `state.updated` 补丁缓冲条目：所属帧的 toSeq + 当时的
+/// logEpoch + 补丁体。
+class _PendingPatch {
+  final int seq;
+  final String? epoch;
+  final Map<String, dynamic> patch;
+
+  const _PendingPatch(this.seq, this.epoch, this.patch);
+}
+
+/// pre-snapshot 工作流帧缓冲条目：所属帧的 toSeq + 帧体。
+class _PendingWorkflowDelta {
+  final int seq;
+  final Map<String, dynamic> delta;
+
+  const _PendingWorkflowDelta(this.seq, this.delta);
 }

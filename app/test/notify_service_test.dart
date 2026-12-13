@@ -96,7 +96,7 @@ void main() {
         reason: '红：修复前从 1 起编，第 100 条任务通知会顶掉常驻状态通知');
   });
 
-    test('F5：冷启动遗留审批接管进簿，新通知不覆盖、clearStale 清得掉', () async {
+    test('冷启动遗留审批接管进簿，新通知不覆盖、clearStale 清得掉', () async {
       final backend = _Backend(active: [
         const NotifyActiveEntry(
           id: 1002,

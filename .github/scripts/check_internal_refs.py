@@ -18,7 +18,9 @@
   - 裸单字母+数字码与合法术语歧义——排除集：M2/M3（Material 2/3）、
     K3（Kimi K3 系模型名）、R8（ProGuard/R8）；%XX 百分号编码字节
     （%E4/%C3）负向断言排除；# 十六进制色值按"# 后无空格非注释"排除；
-  - 日期叙事与中文注释按 2026-10-28 拍板保留（公开开发常态），不清洗。
+  - 日期叙事与中文注释按 2026-10-28 拍板保留（公开开发常态），不清洗；
+  - 检测-only：官方闭源安装包解包产物的混淆标识符/路径（DETECT_ONLY）
+    只在 --check 报失败，不自动改写——语义不可判定，检出交人工处置。
 
 用法：
   python tools/public_comment_hygiene.py <导出树根目录>            # 就地清洗+报告
@@ -68,6 +70,13 @@ REFS_MAP = [
     (re.compile(r"docs/ios-adaptation-plan\.md"), "iOS 适配批次表"),
 ]
 
+# 审查圈号轮次码的原子码（审查②M1 / 审查③中-8 / 对抗审查③高危）：
+# ASCII 车道码，或中文等级±危+可选 -数字/字母尾缀。等级后紧跟 CJK 视为
+# 正文（「对抗审查③中发现的问题」）不吞。
+_REVIEW_GRADE = r"(?:高|中|低)"
+_REVIEW_CODE = (r"(?:[A-R]\d{1,2}"
+                r"|" + _REVIEW_GRADE + r"危?(?![\u4e00-\u9fff])(?:-?\d{1,2}[a-z]?)?)")
+
 # 词级改写（两种模式都安全）：裸 "ADR" 一词指向内部决策日志——
 # "回填此处+ADR 留痕" 这类无编号形态（终审必修 3）。
 WORD_MAP = [
@@ -76,6 +85,8 @@ WORD_MAP = [
 
     (re.compile(r"\bADR\b(?!\s?\d)"), "决策记录"),
     (re.compile(r"评审核验(处置|加固)?批(（\d{4}-\d{2}-\d{2}）)?"), "复核批"),
+    # 圈号轮次形先于通用「视觉审查」规则，防残留「视觉走查②」。
+    (re.compile(r"视觉审查 ?[①-⑳]"), "视觉走查"),
     (re.compile(r"视觉审查必修(后的形态)?"), "视觉走查结论"),
     (re.compile(r"视觉审查 \d{3,4}"), "视觉走查"),
     (re.compile(r"视觉审查"), "视觉走查"),
@@ -83,6 +94,20 @@ WORD_MAP = [
     # 只认「对抗审查+等级+数字」整串；不把「高\d」单列规则，避免误伤
     # 「提高2倍」这类正文（16 路对抗审查 H5 点名）。
     (re.compile(r"对抗审查(?:高|中|低)\d{1,2}[a-z]?"), "对抗审查发现"),
+    # 「对抗审查 #N」编号形态与「回填」动词形态（2026-12-03 补：既有
+    # 正则只认 高/中/低+数字 档位码，# 编号与散文形漏洗）。
+    (re.compile(r"对抗审查 ?#\d{1,2}|对抗审查回填"), "对抗审查发现"),
+    # 审查圈号轮次码（审查②M1 / 审查③中-8 / 对抗审查③高危 /
+    # 审查④高6/③中5 / 裸「对抗审查③：」「（审查②）」）整段改写——
+    # 不改写成空：测试展示串模式不动空括号，删除会留「（）」残壳；
+    # 叙述词在注释/字符串两模式都干净（2026-12-03 漏洗补）。
+    (re.compile(r"对抗审查 ?[①-⑳](?:" + _REVIEW_CODE + r"(?:/[①-⑳]?" + _REVIEW_CODE + r")*"
+                r"|" + _REVIEW_GRADE + r"?(?![A-Za-z0-9\u4e00-\u9fff-]))"), "对抗审查发现"),
+    (re.compile(r"审查 ?[①-⑳](?:" + _REVIEW_CODE + r"(?:/[①-⑳]?" + _REVIEW_CODE + r")*"
+                r"|" + _REVIEW_GRADE + r"?(?![A-Za-z0-9\u4e00-\u9fff-]))"), "审查发现"),
+    # 裸圈号+车道码残留（②M7/①H1——「审查②M7」剥码后的裸形）。圈号须
+    # 紧贴车道码；独立 ①②③ 列举（带空格/圈号相邻）永不匹配。
+    (re.compile(r"[①-⑳][A-R]\d{1,2}"), ""),
     (re.compile(r"素材补拍轮|素材英文轮|素材录制发现|宣传素材首拍"), "实测"),
     (re.compile(
         r"demo-mode-1|public-media-1(?:-r\d)?"
@@ -105,6 +130,16 @@ WORD_MAP = [
         # 发布预审（五方向双盲 E 路量化：基线为零、本批引入）：107 批
         # slug 及其缩写。
         r"|protocol-consume-107(?:-fix-\d+)?|107-fix"
+        # 营销领取卡/审查修复/工作流 parity/新功能引导批（2026-12-03 补
+        # 登记：app_state/marketing 系注释与 pf 批测试注释在用；
+        # marketing-claim-review-1 为同族复审批，一并防漏）。
+        r"|marketing-claim-1|marketing-claim-review-1|pf6-pf7-fixes-1"
+        r"|pf8-pf12-zcode-412-parity-1|whats-new-1|review-fix-1012"
+        # 同族扫描补齐（2026-12-03 任务外发现）：复检/收起批与双栏收起批。
+        # 长复合 slug 必须排在裸 collapse-1/review-1 之前——\b 在 "-" 处
+        # 成立，短 slug 会抢先吃掉复合 slug 的尾部。
+        r"|dual-pane-collapse-1|marketing-claim-collapse-1"
+        r"|collapse-1|review-1"
         r")\b"
     ), "早前批次"),
     # 发布预审拍板 1A：清「新类别」——版本批次叙述（\d.\d.\d 批→后续
@@ -158,6 +193,24 @@ CODE_TOKENS = [
 # 裸字母+数字码（带排除集与 % 负向断言；显式边界已排除 0xC3/A2DP 类）。
 BARE_LANE = re.compile(r"(?<![%A-Za-z0-9_])[A-R]\d{1,2}(?![A-Za-z0-9_])" + _C)
 
+# ---- 检测-only 规则（--check 报失败；**不自动改写**，交人工处置）----
+# 官方闭源安装包解包产物的混淆标识符与内部产物路径——出现在导出树任何
+# 位置（注释/字符串/代码）都属泄漏，但无法安全自动改写：短标识符语义
+# 不可判定、路径是字面量。整行扫描（不限注释）——这些 token 不应有
+# 任何形态的公开存在；被清洗规则改写过的行不重复报（已在改写清单）。
+# 取舍（2026-12-03）：`par` 实测误报（pf11 夹具 run-par/ep-par 是数据
+# 串）、`o_n` 零命中且 x_y 单字母蛇形形态过泛——两枚排除；`nar` 保留
+# （subagents_page 官方对位注释唯一真实命中、独立词无歧义）。路径与
+# chunk/styles/installer 哈希段足够独特，保留。
+DETECT_ONLY = [
+    (re.compile(r"\bQwe\b|\bFBs\b|\bwUr\b|\bNUr\b|\bzAl\b|\bN4t\b|\bIVe\b|\bnar\b"),
+     "闭源产物混淆标识符"),
+    (re.compile(r"\bhost/index\.js\b|\bzcode\.cjs\b|\bchunk-LKZBOKT2\b"
+                r"|\bstyles-CcuRr74i\b|\binstaller-4120\b|\binstaller-4000\b"
+                r"|refs/snapshot"),
+     "闭源产物路径"),
+]
+
 # ---- 标点收敛（全角/半角成对，迭代至稳定）----
 # 字符串模式下跳过的标点规则下标（改写语义可能损伤数据串）：
 # 0=空括号删除（'（…）' 键形态）、2/3=括号内前导标点剥离。其余收敛
@@ -173,6 +226,8 @@ PUNCT_CLEANUPS = [
     (re.compile(r"\s*[,/]\s*\)"), ")"),
     (re.compile(r"（）|\(\)|【\s*】"), ""),
     (re.compile(r"[，,]\s*[，,]"), "，"),
+    # token 删除后的跨标点残留（「A，PF-7；」→「A；」）。
+    (re.compile(r"[，,]\s*[；;]"), "；"),
     (re.compile(r"[、]\s*[、]"), "、"),
     (re.compile(r"（\s*/\s*）"), ""),
     (re.compile(r"（\s*（"), "（"),
@@ -254,7 +309,8 @@ def scrub_segment(seg: str, in_string: bool = False) -> tuple[str, str | None]:
         if not in_string:
             # 注释模式：被删 token 遗留的 CJK 间孤立斜杠（"审查 / 修正"
             # ← "审查 Q1 P2-1 / Q2 P1-1 修正"）收敛为顿号；字符串是数据不动。
-            seg = re.sub(r"(?<=[\u4e00-\u9fff])\s+/\s+(?=[\u4e00-\u9fff）)])", "、", seg)
+            # 尾侧空白可不在（"\s+）" 先收掉了 " / ）" 的尾空格）。
+            seg = re.sub(r"(?<=[\u4e00-\u9fff])\s+/\s*(?=[\u4e00-\u9fff）)])", "、", seg)
         # 行首孤立的装饰（token 原在行首：A3：xxx → ：xxx → xxx）。
         seg = re.sub(r"^[\s：:，,、/;；]+", "", seg)
         if seg == prev:
@@ -427,6 +483,14 @@ def process_file(path: Path, rel: str, check_only: bool, hits: list[Hit]) -> boo
             if touched:
                 new_code = scrubbed
 
+        # 检测-only：清洗规则覆盖不到的闭源产物标识/路径，行级检出交人工
+        # 处置（--check 计入失败；清洗模式只报不改）。先于清洗判定且不受
+        # 其影响——同一行既有可清洗词又有检测项时两类都报，否则单遍
+        # --check 会把它归为普通清洗项而漏报检测项。
+        for pat, dkind in DETECT_ONLY:
+            if pat.search(body):
+                hits.append(Hit(rel, ln, body, "检测-only：" + dkind))
+                break
         if new_comment is None and new_code is None:
             continue
         changed = True
@@ -469,6 +533,11 @@ def run(root: str, check_only: bool) -> list[Hit]:
 
 
 def main() -> int:
+    # Windows 控制台/管道默认代码页不是 UTF-8：清单含 ↔ 等字符时会抛
+    # 编码错误中断检查。统一按 UTF-8 输出，无法编码的字符替换而不报错。
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="公开树内部引用清洗/检查")
     ap.add_argument("root", help="导出树根目录")
     ap.add_argument("--check", action="store_true", help="只检查不修改，残留退出码 1")

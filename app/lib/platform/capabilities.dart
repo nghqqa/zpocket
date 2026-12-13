@@ -1,18 +1,18 @@
 // 平台能力矩阵（早前批次 平台缝）。
 //
 // 职责：把「某能力在当前平台是否可用」收敛为单一判定点——UI/启动逻辑
-// 消费 capability，而不是在各页面散落 Platform.isIOS。iOS 适配各批
-// （D-H）落地 Swift 实现时逐项翻 true；未实现前 UI 隐藏/降级，不出现
+// 消费 capability，而不是在各页面散落 Platform.isIOS。iOS 适配
+// 落地 Swift 实现时逐项翻 true；未实现前 UI 隐藏/降级，不出现
 // 「开关在、点了永远失败」的假功能（项目红线：UI 不撒谎）。
 //
 // 判定基准 = defaultTargetPlatform（非 dart:io Platform）：
 // - 生产 Android/iOS 与框架目标平台一致；
-// - widget 测试默认 android → 既有 Android 断言零适配（本批红线：
+// - widget 测试默认 android → 既有 Android 断言零适配（红线：
 //   Android 零视觉变化，基线零重定）；
 // - iOS 分支用例用 debugDefaultTargetPlatformOverride 覆写模拟，
 //   无需本类自造测试缝（framework 自带）。
 //
-// 各能力的 iOS 计划见 iOS 适配批次表 批次表；结构性不可行
+// 各能力的 iOS 计划见 iOS 适配批次表；结构性不可行
 // 项（自更新/OEM 引导/FLAG_SECURE）永不翻转，注释里写明原因防后人
 // 「顺手翻 true」。
 import 'package:flutter/foundation.dart';
@@ -41,7 +41,7 @@ abstract final class ZpCapabilities {
   static bool get supportsOemPowerGuide => _android;
 
   /// 系统凭证解锁（Android KeyguardManager / iOS LocalAuthentication）。
-  /// 早前批次 已对位：iOS 走 LAContext
+  /// iOS 已对位：走 LAContext
   /// （deviceOwnerAuthentication）——语义=系统锁凭证（含 Face ID/触控 ID，
   /// 生物识别不可用时由系统回落设备密码）可用；Info.plist 的
   /// NSFaceIDUsageDescription 已随批加入。消费点：settings-security
@@ -51,7 +51,7 @@ abstract final class ZpCapabilities {
   /// 锁定期防截屏/防任务栏缩略图（Android FLAG_SECURE）。iOS 无等价
   /// API（截屏不可拦截，最多做切换器遮罩）——结构性不可行，永不翻
   /// true；按「切换器遮罩」降级呈现。消费点：settings-security
-  /// 防泄露开关（接线，本批不消费）。
+  /// 防泄露开关（iOS 侧不消费）。
   static bool get supportsSecureFlag => _android;
   /// Activity.recreate 表面重建（华为扫码黑屏专治， 四层防线
   /// 之一）。iOS 无对位（ChannelsBasic 恒 false）——结构性不可行，
@@ -65,7 +65,7 @@ abstract final class ZpCapabilities {
   /// 消费点：通知设置页「任务完成横幅」开关（orientation-unlock-1 批）。
   static bool get supportsHeadsUpChannelToggle => _android;
 
-  /// PDF 产物应用内预览（Android 系统内置 PdfRenderer，零第三方大库；
-  /// iOS 待后续批以 PDFKit 对位，未交付前由本门控回落分享页不撒谎）。
-  static bool get supportsInAppPdfPreview => _android;
+  /// PDF 产物应用内预览：Android 用系统 PdfRenderer，iOS 用 PDFKit，
+  /// 都通过 companion/pdf 逐页光栅化，零第三方原生依赖。
+  static bool get supportsInAppPdfPreview => _android || _ios;
 }

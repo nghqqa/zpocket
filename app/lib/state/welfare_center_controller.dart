@@ -10,6 +10,7 @@ import '../transport/marketing_client.dart';
 import '../transport/relay_v2.dart' show RelayV2AuthRequired;
 import 'account_store.dart';
 import 'marketing_controller.dart' show MarketingCaptchaLauncher;
+import 'marketing_offline_client.dart';
 import 'notify_core.dart' show LedgerEntry;
 import 'notify_store.dart';
 import 'welfare_notify_ledger.dart';
@@ -162,6 +163,7 @@ class WelfareCenterController extends ChangeNotifier {
     required this.appVersionProvider,
     required this.platformProvider,
     this.notifyStore,
+    this.notifyStoreProvider,
     OfficialStartPlanDirectClient? startPlanClient,
     this.clientBuilder,
     this.osNameProvider,
@@ -169,6 +171,7 @@ class WelfareCenterController extends ChangeNotifier {
     this.clientTimezoneProvider,
     this.notifyServiceProvider,
     this.notifyLedgerStoreProvider,
+    this.featureEnabledProvider,
     this.notifyEnabledProvider,
     this.onExternalClaimed,
     this.onExternalDismissed,
@@ -178,7 +181,12 @@ class WelfareCenterController extends ChangeNotifier {
 
   final AccountStore accountStore;
   final WelfareNotifyStore? notifyStore;
+  final WelfareNotifyStore? Function()? notifyStoreProvider;
   final OfficialStartPlanDirectClient startPlanClient;
+
+  /// 动态解析通知台账：避免默认关闭态冷启动先建控制器后开启总开关时永久捕获 null。
+  WelfareNotifyStore? get _notifyStore =>
+      notifyStoreProvider?.call() ?? notifyStore;
   final Future<MarketingApiClient> Function(String accountId)? clientBuilder;
   final Uri Function() originProvider;
   final Future<String> Function() deviceMidProvider;
@@ -190,10 +198,13 @@ class WelfareCenterController extends ChangeNotifier {
   final Future<String> Function()? clientTimezoneProvider;
   final NotificationService? Function()? notifyServiceProvider;
   final NotifyStore? Function()? notifyLedgerStoreProvider;
+  final bool Function()? featureEnabledProvider;
   final bool Function()? notifyEnabledProvider;
   final void Function(String accountId, String campaignId)? onExternalClaimed;
   final void Function(String accountId, String campaignId)? onExternalDismissed;
   final DateTime Function() clock;
+
+  bool get isFeatureEnabled => featureEnabledProvider?.call() ?? true;
 
   List<WelfareAccountEntry> _entries = const [];
   List<WelfareAccountEntry> get entries => _entries;
@@ -203,8 +214,10 @@ class WelfareCenterController extends ChangeNotifier {
 
   bool _disposed = false;
   int _refreshGen = 0;
+  int _featureGen = 0;
   DateTime? _lastNotifyCheckAt;
   Future<void>? _notifyCheckInFlight;
+  int? _notifyCheckInFlightGen;
 
   @visibleForTesting
   Duration claimVerificationTimeout = const Duration(seconds: 125);
@@ -215,17 +228,32 @@ class WelfareCenterController extends ChangeNotifier {
     super.dispose();
   }
 
+  /// 关闭福利总开关时立刻作废在飞查询/领取/通知检测，清空卡片并撤销在栏通知。
+  void resetForDisabled() {
+    _featureGen++;
+    _refreshGen++;
+    _refreshing = false;
+    _entries = const [];
+    _lastNotifyCheckAt = null;
+    unawaited(notifyServiceProvider?.call()?.cancelWelfare());
+    if (!_disposed) notifyListeners();
+  }
+
   /// 并发拉取所有已登录账号的福利投放状态与 Start Plan 福利包余量。
   Future<void> refreshAll({bool forceBalance = false}) async {
     if (_disposed) return;
+    if (!isFeatureEnabled) {
+      resetForDisabled();
+      return;
+    }
     final gen = ++_refreshGen;
     _refreshing = true;
     notifyListeners();
 
     final accounts = await _dedupedAccounts();
-    if (_disposed || gen != _refreshGen) return;
+    if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
     final currentId = await accountStore.lastUsedAccountId;
-    if (_disposed || gen != _refreshGen) return;
+    if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
 
     if (accounts.isEmpty) {
       _entries = const [];
@@ -254,7 +282,7 @@ class WelfareCenterController extends ChangeNotifier {
       for (final acc in accounts)
         _loadSingleAccount(acc, gen: gen, forceBalance: forceBalance),
     ]);
-    if (_disposed || gen != _refreshGen) return;
+    if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
 
     _refreshing = false;
     notifyListeners();
@@ -263,14 +291,14 @@ class WelfareCenterController extends ChangeNotifier {
 
   /// 重试单个账号的活动投放与福利包余量查询。
   Future<void> retryAccount(String accountId) async {
-    if (_disposed) return;
+    if (_disposed || !isFeatureEnabled) return;
     final gen = _refreshGen;
     final accounts = await _dedupedAccounts();
-    if (_disposed || gen != _refreshGen) return;
+    if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
     final acc = accounts.where((a) => a.id == accountId).firstOrNull;
     if (acc == null) return;
     final currentId = await accountStore.lastUsedAccountId;
-    if (_disposed || gen != _refreshGen) return;
+    if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
 
     _updateEntry(
       accountId,
@@ -294,11 +322,17 @@ class WelfareCenterController extends ChangeNotifier {
     required MarketingDelivery expectedDelivery,
     required MarketingCaptchaLauncher captchaLauncher,
   }) async {
-    if (_disposed) return const WelfareClaimOutcome(success: false);
+    if (_disposed || !isFeatureEnabled) {
+      return const WelfareClaimOutcome(success: false, cancelled: true);
+    }
+    final featureGen = _featureGen;
     final planId = (expectedDelivery.claimPlanId ?? '').trim();
     if (planId.isEmpty) return const WelfareClaimOutcome(success: false);
 
     final initialCheck = await _verifyAccountAndJwt(accountId);
+    if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+      return const WelfareClaimOutcome(success: false, cancelled: true);
+    }
     if (!initialCheck.ok) {
       if (initialCheck.deleted) {
         await onAccountRemoved(accountId);
@@ -323,18 +357,26 @@ class WelfareCenterController extends ChangeNotifier {
         verificationFailed: false,
       ),
     );
+    var claimingSettled = false;
 
     MarketingApiClient? client;
     var submitted = false;
     try {
       client = await _clientFor(accountId);
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
       final config = await client.captchaConfig();
 
       final midCheck = await _verifyAccountAndJwt(
         accountId,
         expectedDigest: expectedDigest,
       );
-      if (_disposed || !midCheck.ok) {
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
+      if (!midCheck.ok) {
+        claimingSettled = true;
         _abortClaimState(accountId, deleted: midCheck.deleted);
         return const WelfareClaimOutcome(success: false, cancelled: true);
       }
@@ -342,7 +384,11 @@ class WelfareCenterController extends ChangeNotifier {
       final proof = await captchaLauncher(
         config,
       ).timeout(claimVerificationTimeout);
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
       if (proof == null || proof.verifyParam.trim().isEmpty) {
+        claimingSettled = true;
         _abortClaimState(accountId, deleted: false);
         return const WelfareClaimOutcome(success: false, cancelled: true);
       }
@@ -351,7 +397,11 @@ class WelfareCenterController extends ChangeNotifier {
         accountId,
         expectedDigest: expectedDigest,
       );
-      if (_disposed || !postCheck.ok) {
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
+      if (!postCheck.ok) {
+        claimingSettled = true;
         _abortClaimState(accountId, deleted: postCheck.deleted);
         return const WelfareClaimOutcome(success: false, cancelled: true);
       }
@@ -362,15 +412,18 @@ class WelfareCenterController extends ChangeNotifier {
         captchaVerifyParam: proof.verifyParam,
         captchaRegion: proof.region,
       );
-      if (_disposed) return const WelfareClaimOutcome(success: false);
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
 
       if (res.success) {
+        claimingSettled = true;
         final names = [
           for (final ent in res.entitlements)
             if (ent.showName.trim().isNotEmpty) ent.showName.trim(),
         ];
         final nowMs = clock().millisecondsSinceEpoch;
-        notifyStore?.markClaimed(accountId, expectedDelivery.campaignId, nowMs);
+        _notifyStore?.markClaimed(accountId, expectedDelivery.campaignId, nowMs);
         _updateEntry(
           accountId,
           (e) => e.copyWith(
@@ -392,8 +445,9 @@ class WelfareCenterController extends ChangeNotifier {
       }
 
       if (res.terminal) {
+        claimingSettled = true;
         final nowMs = clock().millisecondsSinceEpoch;
-        notifyStore?.markClaimed(accountId, expectedDelivery.campaignId, nowMs);
+        _notifyStore?.markClaimed(accountId, expectedDelivery.campaignId, nowMs);
         _updateEntry(
           accountId,
           (e) => e.copyWith(
@@ -412,6 +466,7 @@ class WelfareCenterController extends ChangeNotifier {
         );
       }
 
+      claimingSettled = true;
       final srvMsg = res.message.trim();
       _updateEntry(
         accountId,
@@ -427,6 +482,10 @@ class WelfareCenterController extends ChangeNotifier {
         serverOrigin: srvMsg.isNotEmpty,
       );
     } on TimeoutException {
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
+      claimingSettled = true;
       _updateEntry(
         accountId,
         (e) => e.copyWith(
@@ -441,6 +500,10 @@ class WelfareCenterController extends ChangeNotifier {
         verificationFailed: true,
       );
     } on MarketingCaptchaRejected catch (e) {
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
+      claimingSettled = true;
       final msg = e.message.trim();
       _updateEntry(
         accountId,
@@ -458,12 +521,16 @@ class WelfareCenterController extends ChangeNotifier {
         serverOrigin: msg.isNotEmpty,
       );
     } on MarketingClaimRejected catch (e) {
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
+      claimingSettled = true;
       final msg = e.message.trim();
       final isRateLimited = e.httpStatus == 429;
       if (!isRateLimited &&
           MarketingApiClient.terminalClaimCodes.contains(e.code)) {
         final nowMs = clock().millisecondsSinceEpoch;
-        notifyStore?.markClaimed(accountId, expectedDelivery.campaignId, nowMs);
+        _notifyStore?.markClaimed(accountId, expectedDelivery.campaignId, nowMs);
         _updateEntry(
           accountId,
           (eEntry) => eEntry.copyWith(
@@ -501,9 +568,17 @@ class WelfareCenterController extends ChangeNotifier {
         serverOrigin: msg.isNotEmpty,
       );
     } on RelayV2AuthRequired {
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
+      claimingSettled = true;
       _markAccountAuthRequired(accountId);
       return const WelfareClaimOutcome(success: false, authRequired: true);
     } on MarketingUnavailable catch (e) {
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
+      claimingSettled = true;
       final is429 = e.message.contains('429');
       final verificationStage = !submitted && !is429;
       _updateEntry(
@@ -527,6 +602,10 @@ class WelfareCenterController extends ChangeNotifier {
         uncertain: !verificationStage && !is429,
       );
     } catch (_) {
+      if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+        return const WelfareClaimOutcome(success: false, cancelled: true);
+      }
+      claimingSettled = true;
       final verificationStage = !submitted;
       _updateEntry(
         accountId,
@@ -544,13 +623,23 @@ class WelfareCenterController extends ChangeNotifier {
       );
     } finally {
       client?.close();
+      if (!claimingSettled &&
+          !_disposed &&
+          isFeatureEnabled &&
+          featureGen == _featureGen) {
+        _updateEntry(
+          accountId,
+          (eEntry) => eEntry.claiming ? eEntry.copyWith(claiming: false) : eEntry,
+        );
+      }
     }
   }
 
   /// 忽略某账号本次活动提醒：标记停止通知并清除过期通知栏条目。
   Future<void> dismissForAccount(String accountId, String campaignId) async {
+    if (_disposed || !isFeatureEnabled) return;
     final nowMs = clock().millisecondsSinceEpoch;
-    notifyStore?.markDismissed(accountId, campaignId, nowMs);
+    _notifyStore?.markDismissed(accountId, campaignId, nowMs);
     _updateEntry(
       accountId,
       (e) => e.copyWith(dismissedInLedger: true),
@@ -561,7 +650,7 @@ class WelfareCenterController extends ChangeNotifier {
 
   /// 与首页福利卡联动：首页领取成功时同步更新通知台账与已加载卡片状态。
   Future<void> syncExternalClaim(String accountId, String campaignId) async {
-    notifyStore?.markClaimed(
+    _notifyStore?.markClaimed(
       accountId,
       campaignId,
       clock().millisecondsSinceEpoch,
@@ -580,7 +669,7 @@ class WelfareCenterController extends ChangeNotifier {
 
   /// 与首页福利卡联动：首页关闭卡片时同步记录忽略状态。
   Future<void> syncExternalDismiss(String accountId, String campaignId) async {
-    notifyStore?.markDismissed(
+    _notifyStore?.markDismissed(
       accountId,
       campaignId,
       clock().millisecondsSinceEpoch,
@@ -594,7 +683,7 @@ class WelfareCenterController extends ChangeNotifier {
 
   /// 与首页福利卡撤销关闭联动：恢复该活动可提醒状态。
   void syncExternalUndoDismiss(String accountId, String campaignId) {
-    notifyStore?.unmarkDismissed(accountId, campaignId);
+    _notifyStore?.unmarkDismissed(accountId, campaignId);
     _updateEntry(
       accountId,
       (e) => e.copyWith(dismissedInLedger: false),
@@ -603,7 +692,7 @@ class WelfareCenterController extends ChangeNotifier {
 
   /// 删除账号时同步清理该账号的通知台账与视图条目。
   Future<void> onAccountRemoved(String accountId) async {
-    notifyStore?.removeAccount(accountId);
+    _notifyStore?.removeAccount(accountId);
     final filtered = _entries.where((e) => e.account.id != accountId).toList();
     if (filtered.length != _entries.length) {
       _entries = filtered;
@@ -615,16 +704,30 @@ class WelfareCenterController extends ChangeNotifier {
   /// 冷启动 / 回前台全账号只读福利检测与冷却防打扰推送（零常驻轮询）。
   Future<void> checkAllAccountsForNotification({bool force = false}) {
     final running = _notifyCheckInFlight;
-    if (running != null) return running;
-    final task = _checkAllAccountsForNotificationRaw(force: force).whenComplete(
-      () => _notifyCheckInFlight = null,
-    );
+    if (running != null && _notifyCheckInFlightGen == _featureGen) {
+      return running;
+    }
+    final featureGen = _featureGen;
+    late final Future<void> task;
+    task = _checkAllAccountsForNotificationRaw(
+      force: force,
+      featureGen: featureGen,
+    ).whenComplete(() {
+      if (identical(_notifyCheckInFlight, task)) {
+        _notifyCheckInFlight = null;
+        _notifyCheckInFlightGen = null;
+      }
+    });
     _notifyCheckInFlight = task;
+    _notifyCheckInFlightGen = featureGen;
     return task;
   }
 
-  Future<void> _checkAllAccountsForNotificationRaw({required bool force}) async {
-    if (_disposed) return;
+  Future<void> _checkAllAccountsForNotificationRaw({
+    required bool force,
+    required int featureGen,
+  }) async {
+    if (_disposed || !isFeatureEnabled || featureGen != _featureGen) return;
     if (!(notifyEnabledProvider?.call() ?? true)) return;
     final now = clock();
     final last = _lastNotifyCheckAt;
@@ -635,7 +738,12 @@ class WelfareCenterController extends ChangeNotifier {
     }
 
     final accounts = await _dedupedAccounts();
-    if (_disposed) return;
+    if (_disposed ||
+        !isFeatureEnabled ||
+        featureGen != _featureGen ||
+        !(notifyEnabledProvider?.call() ?? true)) {
+      return;
+    }
     _lastNotifyCheckAt = now;
     if (accounts.isEmpty) {
       await notifyServiceProvider?.call()?.cancelWelfare();
@@ -647,13 +755,28 @@ class WelfareCenterController extends ChangeNotifier {
     await Future.wait([
       for (final acc in accounts)
         () async {
+          if (_disposed ||
+              !isFeatureEnabled ||
+              featureGen != _featureGen ||
+              !(notifyEnabledProvider?.call() ?? true)) {
+            return;
+          }
           MarketingApiClient? client;
           try {
             client = await _clientFor(acc.id);
+            if (_disposed ||
+                !isFeatureEnabled ||
+                featureGen != _featureGen ||
+                !(notifyEnabledProvider?.call() ?? true)) {
+              return;
+            }
             final snap = await client.touch();
+            if (_disposed || !isFeatureEnabled || featureGen != _featureGen) {
+              return;
+            }
             final chosen = _pickDelivery(snap.deliveries);
             if (chosen != null) {
-              notifyStore?.ensureSeen(
+              _notifyStore?.ensureSeen(
                 acc.id,
                 chosen.campaignId,
                 now.millisecondsSinceEpoch,
@@ -678,9 +801,14 @@ class WelfareCenterController extends ChangeNotifier {
           }
         }(),
     ]);
-    if (_disposed) return;
+    if (_disposed ||
+        !isFeatureEnabled ||
+        featureGen != _featureGen ||
+        !(notifyEnabledProvider?.call() ?? true)) {
+      return;
+    }
 
-    final store = notifyStore;
+    final store = _notifyStore;
     if (store == null) return;
     final decision = decideWelfareNotify(
       candidates: candidates,
@@ -696,6 +824,15 @@ class WelfareCenterController extends ChangeNotifier {
           body: decision.body,
           atMs: now.millisecondsSinceEpoch,
         );
+        if (_disposed ||
+            !isFeatureEnabled ||
+            featureGen != _featureGen ||
+            !(notifyEnabledProvider?.call() ?? true)) {
+          if (posted) {
+            await svc.cancelWelfare();
+          }
+          return;
+        }
         if (posted) {
           store.recordNotified(
             decision.notifiedItems,
@@ -737,11 +874,13 @@ class WelfareCenterController extends ChangeNotifier {
     StoredAccount acc, {
     required int gen,
   }) async {
+    if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
     MarketingApiClient? client;
     try {
       client = await _clientFor(acc.id);
+      if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
       final snap = await client.touch();
-      if (_disposed || gen != _refreshGen) return;
+      if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
       final chosen = _pickDelivery(snap.deliveries);
       if (chosen == null) {
         _updateEntry(
@@ -755,8 +894,8 @@ class WelfareCenterController extends ChangeNotifier {
         return;
       }
       final nowMs = clock().millisecondsSinceEpoch;
-      notifyStore?.ensureSeen(acc.id, chosen.campaignId, nowMs);
-      final rec = notifyStore?.recordFor(acc.id, chosen.campaignId);
+      _notifyStore?.ensureSeen(acc.id, chosen.campaignId, nowMs);
+      final rec = _notifyStore?.recordFor(acc.id, chosen.campaignId);
       final claimed = rec?.claimed == true;
       _updateEntry(
         acc.id,
@@ -794,9 +933,10 @@ class WelfareCenterController extends ChangeNotifier {
     required int gen,
     required bool force,
   }) async {
+    if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
     try {
       final jwt = await accountStore.readJwtFor(acc.id);
-      if (_disposed || gen != _refreshGen) return;
+      if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
       if (jwt == null || jwt.trim().isEmpty) {
         _updateEntry(
           acc.id,
@@ -813,10 +953,10 @@ class WelfareCenterController extends ChangeNotifier {
         jwt: jwt,
         force: force,
       );
-      if (_disposed || gen != _refreshGen) return;
+      if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
       _applyBalanceSnapshot(acc.id, snap);
     } catch (_) {
-      if (_disposed || gen != _refreshGen) return;
+      if (_disposed || gen != _refreshGen || !isFeatureEnabled) return;
       _updateEntry(
         acc.id,
         (e) => e.copyWith(balanceStatus: WelfareBalanceStatus.unavailable),
@@ -830,7 +970,7 @@ class WelfareCenterController extends ChangeNotifier {
   }) async {
     final accounts = await _dedupedAccounts();
     final acc = accounts.where((a) => a.id == accountId).firstOrNull;
-    if (acc == null || _disposed) return;
+    if (acc == null || _disposed || !isFeatureEnabled) return;
     await _fetchBalanceForAccount(acc, gen: _refreshGen, force: force);
   }
 
@@ -896,11 +1036,15 @@ class WelfareCenterController extends ChangeNotifier {
     required bool allCleanCheck,
   }) async {
     if (_disposed) return;
+    if (!isFeatureEnabled) {
+      await notifyServiceProvider?.call()?.cancelWelfare();
+      return;
+    }
     if (_entries.isEmpty && !allCleanCheck) {
       final accounts = await _dedupedAccounts();
       if (_disposed) return;
       if (accounts.length > 1) {
-        final store = notifyStore;
+        final store = _notifyStore;
         if (store == null ||
             store.hasAnyUnresolvedNotified({for (final a in accounts) a.id})) {
           return;
@@ -927,9 +1071,11 @@ class WelfareCenterController extends ChangeNotifier {
     String accountId,
     String campaignId,
   ) async {
+    if (_disposed || !isFeatureEnabled) return;
     MarketingApiClient? client;
     try {
       client = await _clientFor(accountId);
+      if (_disposed || !isFeatureEnabled) return;
       await client.reportAction(campaignId, confirm: true);
     } catch (_) {
       // 上报仅用于统计，不影响用户体验。
@@ -1016,11 +1162,16 @@ class WelfareCenterController extends ChangeNotifier {
   Future<MarketingApiClient> _clientFor(String accountId) async {
     final custom = clientBuilder;
     if (custom != null) return custom(accountId);
+    // 测试环境默认传输只放行回环地址：测试不得带测试凭据访问官方服务。
+    final origin = originProvider();
+    if (!directOriginAllowedByDefault(origin)) {
+      return OfflineMarketingApiClient();
+    }
     final osName = osNameProvider?.call() ?? 'unknown';
     final osVer = await _safeFact(osVersionProvider);
     final tz = await _safeFact(clientTimezoneProvider);
     return MarketingApiClient(
-      origin: originProvider(),
+      origin: origin,
       jwtProvider: () => accountStore.readJwtFor(accountId),
       deviceMid: await deviceMidProvider(),
       locale: _normalizeLocale(localeProvider()),

@@ -237,6 +237,8 @@ class Channels {
   static const modelProvider = 'model-provider';
   static const modelSelection = 'model-selection';
   static const usageStats = 'usage-stats';
+  /// 官方公开客户端配置（ServiceChannels.ClientConfig，远控白名单内）。
+  static const clientConfig = 'client-config';
   static const codingPlanSubscription = 'coding-plan-subscription';
   static const skills = 'skills';
   static const skillSync = 'skill-sync';

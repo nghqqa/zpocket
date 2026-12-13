@@ -108,8 +108,9 @@ UserSubmitConfig? userSubmitConfigOf(Map<String, dynamic> row) {
   }
   final modeRaw = '${row['mode'] ?? ''}';
   final mode = modeRaw.isEmpty ? null : modeRaw;
-  final planEnabled =
-      row['planEnabled'] is bool ? row['planEnabled'] as bool? : null;
+  final planEnabled = row['planEnabled'] is bool
+      ? row['planEnabled'] as bool?
+      : null;
   if (modelId.isEmpty && mode == null && planEnabled == null) return null;
   // 加速卡 Provider=该轮走的是内部加速模型，配置不算会话事实（官方
   // 冷恢复/编辑态同款忽略——不更新比较基线，防「加速→原模型」假切换）。
@@ -130,19 +131,11 @@ bool userSubmitConfigDiffers(UserSubmitConfig a, UserSubmitConfig b) {
     return true;
   }
   final ta = a.reasoningLevel, tb = b.reasoningLevel;
-  if (ta != null &&
-      ta.isNotEmpty &&
-      tb != null &&
-      tb.isNotEmpty &&
-      ta != tb) {
+  if (ta != null && ta.isNotEmpty && tb != null && tb.isNotEmpty && ta != tb) {
     return true;
   }
   final ma = a.mode, mb = b.mode;
-  if (ma != null &&
-      ma.isNotEmpty &&
-      mb != null &&
-      mb.isNotEmpty &&
-      ma != mb) {
+  if (ma != null && ma.isNotEmpty && mb != null && mb.isNotEmpty && ma != mb) {
     return true;
   }
   if (a.planEnabled != null &&
@@ -263,6 +256,10 @@ class TurnWork {
 
   /// 本轮发了轮尾文件卡（操作行改挂卡后——见 closeTurn 的顺序对齐）。
   bool hasSummaryCard = false;
+
+  /// 由 buildChatItems 轮级收尾统一投影；不继承复制文本或计划工具内容。
+  int? assistantPreviewAnchorRowId;
+  String assistantPreviewText = '';
 
   /// 轮级子代理配对（批② 2026-10-25，官方 conversationAssistantWork
   /// Items.ts:203-269 同构）：Agent 工具行 rowId → 配对 subagent 行；
@@ -561,9 +558,10 @@ int migrateAnchorIndexAfterPrepend(String key, List<ChatItem> items) {
 String chatItemKey(ChatItem item, int index) => switch (item) {
   UserItem(:final row) => _rowKeyOf(row, index),
   TimelineMarkerItem(:final row) => _rowKeyOf(row, index),
-  FileSummaryItem(:final header) => header == null
-      ? 'fcard-null-$index'
-      : _rowKeyOf(header, index).replaceFirst('row-', 'fcard-'),
+  FileSummaryItem(:final header) =>
+    header == null
+        ? 'fcard-null-$index'
+        : _rowKeyOf(header, index).replaceFirst('row-', 'fcard-'),
   TurnBarItem() => () {
     final headerRowId = intOf(item.work.header?['rowId']);
     if (headerRowId != null) {
@@ -616,6 +614,51 @@ String clipHeadSafe(String s, int max) {
 bool _isLeadSurrogate(int cu) => cu >= 0xD800 && cu <= 0xDBFF;
 bool _isTrailSurrogate(int cu) => cu >= 0xDC00 && cu <= 0xDFFF;
 
+/// Guided 多段的 PDF 卡片仍按整轮而非工作段投影：文本只取真实正文，
+/// 锚点是整轮最后一条终态正文；复制用的 prefixText／计划工具不参与。
+void _finalizeAssistantPdfPreviews(List<ChatItem> items) {
+  final grouped = <Map<String, dynamic>, List<TurnWork>>{};
+  final unheaded = <TurnWork>[];
+  for (final item in items) {
+    if (item is! TurnBarItem) continue;
+    final header = item.work.header;
+    if (header == null) {
+      unheaded.add(item.work);
+    } else {
+      grouped.putIfAbsent(header, () => []).add(item.work);
+    }
+  }
+
+  void finalize(List<TurnWork> works) {
+    final texts = <String>[];
+    Map<String, dynamic>? latestText;
+    for (final work in works) {
+      for (final row in work.work) {
+        if (row['kind'] != 'assistantText') continue;
+        final text = '${row['text'] ?? ''}';
+        if (text.trim().isEmpty) continue;
+        texts.add(text);
+        latestText = row;
+      }
+    }
+    final latestState = '${latestText?['state'] ?? ''}';
+    final terminal = latestState == 'complete' || latestState == 'interrupted';
+    final anchor = terminal ? intOf(latestText?['rowId']) : null;
+    final text = texts.join('\n\n');
+    for (final work in works) {
+      work.assistantPreviewAnchorRowId = anchor;
+      work.assistantPreviewText = text;
+    }
+  }
+
+  for (final works in grouped.values) {
+    finalize(works);
+  }
+  for (final work in unheaded) {
+    finalize([work]);
+  }
+}
+
 /// 行序列 → 渲染条目序列（纯函数）。
 /// 数字/Map 字段守卫读取统一走 core/payload_guard（批C 组3
 /// 铺满：zod 保证 number，但服务端形态漂移（String 数字）会打断整页
@@ -640,6 +683,7 @@ String foldCaseStable(String s) {
   }
   return buf.toString();
 }
+
 List<ChatItem> buildChatItems(List<Map<String, dynamic>> rows) {
   final items = <ChatItem>[];
   TurnWork? open;
@@ -732,7 +776,7 @@ List<ChatItem> buildChatItems(List<Map<String, dynamic>> rows) {
         // 全部回合拿空 header（真机实锤"已处理"+运行中被判完成默认
         // 收起，2026-10-22 验收③）；上一轮在下一个 turnHeader 到达时关。
         if (row['guided'] == true && open != null) {
-          // guided 切段（对抗审查 /）：前段不是轮尾段；前段正文
+          // guided 切段（对抗审查）：前段不是轮尾段；前段正文
           // 计入轮级累积，新段继承（轮尾复制=整轮合并口径）。
           open!.isLastSegment = false;
           // 前段进入多段口径（工时按段）；结束边界=本触发行
@@ -835,6 +879,7 @@ List<ChatItem> buildChatItems(List<Map<String, dynamic>> rows) {
     }
   }
   closeTurn();
+  _finalizeAssistantPdfPreviews(items);
   pairSubagentRowsForTurnItems(items);
   return items;
 }
@@ -1014,9 +1059,7 @@ String workBarLabel(TurnWork work, {int? nowMs}) {
       return '失败';
     default:
       final active = work.activeMs;
-      return active != null
-          ? '已工作 ${tr(formatWorkDuration(active))}'
-          : '已处理';
+      return active != null ? '已工作 ${tr(formatWorkDuration(active))}' : '已处理';
   }
 }
 
@@ -1152,9 +1195,7 @@ Map<String, dynamic>? toolInputArgs(Map<String, dynamic> row) {
   ({String markdown, String planFilePath})? read(Object? source) {
     if (source is String) {
       final t = source.trim();
-      return t.isEmpty
-          ? null
-          : (markdown: t, planFilePath: planFilePath ?? '');
+      return t.isEmpty ? null : (markdown: t, planFilePath: planFilePath ?? '');
     }
     if (source is! Map) return null;
     final p = source['planFilePath'];

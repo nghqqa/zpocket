@@ -10,7 +10,8 @@ import '../core/payload_guard.dart';
 /// 待发送附件（阶段 3 第三段附件上传）。
 ///
 /// 官方边界（chatAttachments.ts:37-44 + put 侧 attachmentMaxBytes）：
-/// 最多 8 个、单文件 20MiB；无类型限制（file input 无 accept）。
+/// 最多 10 个（桌面 4.2.0 起与官方手机 Web 端一致）、单文件 20MiB；
+/// 无类型限制（file input 无 accept）。
 /// 草稿态无 sessionId 时停留 waitingSession——发送点击时先建空会话
 /// 再上传（官方 SessionPane.tsx:3520+ 兜底路径的手机端适配：官方预热
 /// 会话被弃置会留空任务卡，我们改为发送时一次性完成，避免污染任务列表）。
@@ -53,7 +54,7 @@ class PendingAttachment {
   bool get annotatable => isImage && bytes.isNotEmpty && error == null;
 }
 
-const int kMaxChatAttachments = 8;
+const int kMaxChatAttachments = 10;
 const int kAttachmentMaxBytes = 20 * 1024 * 1024;
 
 String humanBytes(int n) {
@@ -65,7 +66,7 @@ String humanBytes(int n) {
 /// 输入卡上方的待发送附件区（2026-10-22 验收回填：用户反馈竖排观感差，
 /// 改微信/Telegram 范式——**图片=3 列方形缩略图网格**（上传进度/失败
 /// 重试/移除角标），非图片文件=官方 attachments.tsx inline 单行 chip；
-/// 区域限高滚动（8 张图最多 3 行可见，输入卡不再把输入框顶到键盘底下）。
+/// 区域限高滚动（10 张图也只露出前几行，输入卡不再把输入框顶到键盘底下）。
 class PendingAttachmentChips extends StatelessWidget {
   final List<PendingAttachment> attachments;
   final void Function(String id) onRemove;

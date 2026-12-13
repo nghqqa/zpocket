@@ -144,7 +144,7 @@ Future<void> openWorkspacePathActions(
             title: Text(tr('保存到手机')),
             onTap: () {
               Navigator.of(sheetContext).pop();
-              unawaited(_saveWorkspaceFile(context, target));
+              unawaited(saveWorkspaceFileToPhone(context, target));
             },
           ),
           ListTile(
@@ -172,7 +172,9 @@ Future<void> _copyPath(BuildContext context, String path) async {
   );
 }
 
-Future<void> _saveWorkspaceFile(BuildContext context, String path) async {
+/// 把工作区文件存到手机（流式落盘 → SAF 另存为）。动作面板与 PDF/
+/// 文本预览页的「保存到手机」共用。
+Future<void> saveWorkspaceFileToPhone(BuildContext context, String path) async {
   final app = AppStateScope.of(context);
   try {
     // T3 流式落盘（2026-11-14）：分段拉取直接写临时文件，SAF 选位后
@@ -271,7 +273,7 @@ class _WorkspaceTextPreviewPageState extends State<WorkspaceTextPreviewPage> {
             tooltip: tr('保存到手机'),
             icon: const Icon(Icons.download_outlined, size: 20),
             onPressed: () => unawaited(
-              _saveWorkspaceFile(context, widget.path),
+              saveWorkspaceFileToPhone(context, widget.path),
             ),
           ),
         ],

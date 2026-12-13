@@ -38,6 +38,11 @@ class WhatsNewSheet extends StatelessWidget {
     'devices' => Icons.devices_outlined,
     'claim' => Icons.redeem,
     'relink' => Icons.sync_alt,
+    'ios' => Icons.phone_iphone,
+    'diff' => Icons.difference_outlined,
+    'agents' => Icons.smart_toy_outlined,
+    'rewind' => Icons.history,
+    'fix' => Icons.build_outlined,
     _ => Icons.auto_awesome_outlined,
   };
 
@@ -172,13 +177,11 @@ class WhatsNewSheet extends StatelessWidget {
             const SizedBox(height: 10),
             Image.asset(
               asset,
-              fit: BoxFit.contain,
               frameBuilder: (ctx, child, frame, wasSync) => GestureDetector(
                 key: ValueKey('whats-new-shot-$index'),
                 onTap: () => _openFullImage(context, asset, item.title),
                 child: Container(
                   width: double.infinity,
-                  constraints: const BoxConstraints(maxHeight: 220),
                   decoration: BoxDecoration(
                     color: c.surface,
                     borderRadius: BorderRadius.circular(AppRadius.card),
@@ -187,39 +190,45 @@ class WhatsNewSheet extends StatelessWidget {
                     ),
                   ),
                   clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    alignment: Alignment.bottomRight,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Center(child: child),
+                      AspectRatio(
+                        aspectRatio: item.imageAspectRatio ?? 1.5,
+                        child: child,
+                      ),
                       Padding(
-                        padding: const EdgeInsets.all(6),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: c.card.withValues(alpha: AppAlpha.strong),
-                            borderRadius: BorderRadius.circular(AppRadius.sm),
-                            border: Border.all(color: c.borderFaint),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.zoom_in,
-                                size: 13,
-                                color: c.foregroundSubtle,
-                              ),
-                              const SizedBox(width: 2),
-                              Text(
-                                '点击查看大图',
-                                style: TextStyle(
-                                  fontSize: AppType.uiXs,
+                        padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.card.withValues(alpha: AppAlpha.strong),
+                              borderRadius: BorderRadius.circular(AppRadius.sm),
+                              border: Border.all(color: c.borderFaint),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.zoom_in,
+                                  size: 13,
                                   color: c.foregroundSubtle,
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 2),
+                                Text(
+                                  '点击查看大图',
+                                  style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    color: c.foregroundSubtle,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),

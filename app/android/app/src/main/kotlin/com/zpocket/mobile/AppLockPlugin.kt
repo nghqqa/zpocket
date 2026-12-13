@@ -61,7 +61,7 @@ class AppLockPlugin private constructor(
                 result.success(km.isKeyguardSecure)
             }
             "requestSystemUnlock" -> {
-            // 对抗审查 ①：并发请求先回旧 Result（防其 Dart future
+            // 对抗审查发现：并发请求先回旧 Result（防其 Dart future
                 // 永久悬挂）——锁屏有 _verifying 防抖但设置页无锁。
                 pendingResult?.success(false)
 

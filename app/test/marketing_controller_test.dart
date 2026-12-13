@@ -6,12 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zpocket/state/marketing_controller.dart';
 import 'package:zpocket/transport/marketing_client.dart';
 
-/// 领取卡状态机（marketing-claim-1；marketing-claim-review-1 全面改写）：
-/// 经 originProvider 指向 loopback 走真实 HTTP。覆盖：每账号闸、失败
-/// 退避（审查②）、账号缓存与 onAccountChanged 钩子（②）、跨账号
-/// 陈旧卡守卫（①/②M2）、领取四分支、fire-and-forget 上报（④高3）、
-/// 一次性字段入口清（②）、claim 代际不被在途拉取吞卡（②M3）、空
-/// 快照清卡（④中4）、provider 抛错不卡死（②）；3.19.0 部署版 captcha
+/// 领取卡状态机：经 originProvider 指向 loopback 走真实 HTTP。覆盖：每
+/// 账号闸、失败退避、账号缓存与 onAccountChanged 钩子、跨账号陈旧卡
+/// 守卫、领取四分支、fire-and-forget 上报、一次性字段入口清、claim 代际
+/// 不被在途拉取吞卡、空快照清卡、provider 抛错不卡死；3.19.0 部署版 captcha
 /// 验证门——先 fake proof 再 claim：取消/超时/配置失败/proof 后换账号
 /// 全部零 claim，3007 归 verification，未提交失败不误报 uncertain。
 void main() {
@@ -118,7 +116,7 @@ void main() {
     expect(bare.cardAccountLabel, isNull);
   });
 
-  test('失败退避：失败后通知触发不再发请求；force 绕过；成功重置（审查②H1）', () async {
+  test('失败退避：失败后通知触发不再发请求；force 绕过；成功重置（审查发现）', () async {
     var fail = true;
     var now = DateTime.fromMillisecondsSinceEpoch(1000);
     final origin = await _Server.start(
@@ -157,7 +155,7 @@ void main() {
     expect(touchHits, 3, reason: '每账号闸接管（成功后不再自动拉）');
   });
 
-  test('账号缓存+onAccountChanged：切号后缓存失效立即按新账号重拉（②M7）', () async {
+  test('账号缓存+onAccountChanged：切号后缓存失效立即按新账号重拉', () async {
     final origin = await _Server.start(
       onTouch: () => _touchResponse([_bannerDelivery('cmp-a1')]),
       onClaim: (plan) async => _claimOk(),
@@ -175,7 +173,7 @@ void main() {
     expect(c.card!.accountId, 'acc-2');
   });
 
-  test('跨账号陈旧卡：切号后拉取失败也不保留旧账号卡（①H3/②M2）', () async {
+  test('跨账号陈旧卡：切号后拉取失败也不保留旧账号卡', () async {
     var failForB = false;
     final origin = await _Server.start(
       onTouch: () =>
@@ -215,7 +213,7 @@ void main() {
     expect(c.card, isNull);
   });
 
-  test('claim 跨账号守卫：切号后点领取→不发请求+清卡（①H3）', () async {
+  test('claim 跨账号守卫：切号后点领取→不发请求+清卡', () async {
     final origin = await _Server.start(
       onTouch: () => _touchResponse([_bannerDelivery('cmp-guard')]),
       onClaim: (plan) async {
@@ -299,7 +297,7 @@ void main() {
     expect(c.card, isNotNull);
   });
 
-  test('拉取失败静默保旧卡+10min 无成功收卡（②L2）', () async {
+  test('拉取失败静默保旧卡+10min 无成功收卡', () async {
     var failTouch = false;
     var now = DateTime.fromMillisecondsSinceEpoch(1000);
     final origin = await _Server.start(
@@ -317,7 +315,7 @@ void main() {
     expect(c.card, isNull, reason: '10min 无成功按官方语义收卡');
   });
 
-  test('成功空快照清卡（审查④中4）', () async {
+  test('成功空快照清卡', () async {
     final origin = await _Server.start(
       onTouch: () => _touchResponse([]),
       onClaim: (plan) async => _claimOk(),
@@ -328,7 +326,7 @@ void main() {
     expect(c.card, isNull, reason: '空 deliveries=无投放，零占位');
   });
 
-  test('claim 入口清一次性通知字段（②M8：残留不跨挂载串台）', () async {
+  test('claim 入口清一次性通知字段（残留不跨挂载串台）', () async {
     final origin = await _Server.start(
       onTouch: () => _touchResponse([_bannerDelivery('cmp-residue')]),
       onClaim: (plan) async => {
@@ -345,7 +343,7 @@ void main() {
     expect(c.errorKind, MarketingClaimError.server);
   });
 
-  test('claim 在途拉取换卡：收尾只清当初那张（②M3 代际）', () async {
+  test('claim 在途拉取换卡：收尾只清当初那张（代际）', () async {
     final claimGate = Completer<void>();
     final origin = await _Server.start(
       onTouch: () => _touchResponse([_bannerDelivery('cmp-old')]),
@@ -390,7 +388,7 @@ void main() {
     expect(c.card, isNull);
   });
 
-  // ---------------- collapse-1：收起/展开（用户拍板「晚点领」）。
+  // ---------------- 早前批次：收起/展开（用户拍板「晚点领」）。
 
   test('收起：仅视图态——同投放 force 重拉保持收起，展开复原，不上报', () async {
     final actions = <Map<String, dynamic>>[];
@@ -442,7 +440,7 @@ void main() {
     await claiming;
   });
 
-  test('claim 首窗口闸：账号读取在飞时收起/关闭/二次领取全被挡（审查②M1）', () async {
+  test('claim 首窗口闸：账号读取在飞时收起/关闭/二次领取全被挡（审查发现）', () async {
     final accountGate = Completer<String?>();
     final origin = await _Server.start(
       onTouch: () => _touchResponse([_bannerDelivery('cmp-win')]),
@@ -482,7 +480,7 @@ void main() {
     expect(c.card, isNull, reason: '首个 claim 正常完成');
   });
 
-  test('dismiss 撤销：恢复卡片+解除抑制；不补发 confirm（审查①M2）', () async {
+  test('dismiss 撤销：恢复卡片+解除抑制；不补发 confirm（审查发现）', () async {
     final actions = <Map<String, dynamic>>[];
     final origin = await _Server.start(
       onTouch: () => _touchResponse([_bannerDelivery('cmp-undo')]),
@@ -509,7 +507,7 @@ void main() {
     );
   });
 
-  test('claim 账号读取超时：放弃领取+复位 claiming（审查①L3）', () async {
+  test('claim 账号读取超时：放弃领取+复位 claiming（审查发现）', () async {
     final origin = await _Server.start(
       onTouch: () => _touchResponse([_bannerDelivery('cmp-tmo')]),
       onClaim: (plan) async {
@@ -543,7 +541,7 @@ void main() {
     expect(c.card, isNull);
   });
 
-  test('campaign 级收起语义：A→B→A 回到 A 时保持收起（审查②L1 钉语义）', () async {
+  test('campaign 级收起语义：A→B→A 回到 A 时保持收起（审查发现 钉语义）', () async {
     var campaign = 'cmp-a';
     final origin = await _Server.start(
       onTouch: () => _touchResponse([_bannerDelivery(campaign)]),
@@ -582,7 +580,7 @@ void main() {
     expect(c.card, isNull);
   });
 
-  test('provider 抛错不卡死：claiming/pulling 全复位（②M4）', () async {
+  test('provider 抛错不卡死：claiming/pulling 全复位', () async {
     final origin = await _Server.start(
       onTouch: () => _touchResponse([_bannerDelivery('cmp-throw')]),
       onClaim: (plan) async => _claimOk(),
@@ -782,6 +780,172 @@ void main() {
     expect(c.claiming, isFalse, reason: '超时复位不永久转圈');
     expect(c.card, isNotNull, reason: '超时可重试验证——卡保留');
   });
+
+  test('总开关关闭态零拉取；验证码窗口内关闭总开关中止且零 claim/action', () async {
+    var touchCount = 0;
+    var actionCount = 0;
+    final origin = await _Server.start(
+      onTouch: () {
+        touchCount++;
+        return _touchResponse([_bannerDelivery('cmp-pf7-ctl')]);
+      },
+      onClaim: (plan) async {
+        claimHits++;
+        return _claimOk();
+      },
+      onAction: (_) => actionCount++,
+    );
+    var enabled = false;
+    final c = MarketingController(
+      accountIdProvider: () async => accountId,
+      jwtProvider: (id) async => 'jwt-$id',
+      deviceMidProvider: () async => '00000000-0000-4000-8000-000000000001',
+      localeProvider: () => 'zh-CN',
+      appVersionProvider: () async => '0.1.0-test',
+      platformProvider: () => 'android',
+      originProvider: () => origin,
+      enabledProvider: () => enabled,
+    );
+
+    await c.pull(force: true);
+    expect(touchCount, 0, reason: '关闭态强刷不得发 touch');
+    expect(c.card, isNull);
+
+    enabled = true;
+    c.onFeatureEnabled();
+    await c.pull(force: true);
+    expect(touchCount, 1);
+    expect(c.card, isNotNull);
+
+    await c.claim(
+      captchaLauncher: (_) async {
+        enabled = false;
+        c.resetForDisabled();
+        return const MarketingCaptchaProof(verifyParam: 'late-proof', region: 'cn');
+      },
+    );
+    expect(claimHits, 0, reason: '验证途中关闭总开关绝不得提交 claim');
+    expect(actionCount, 0, reason: '中止后绝不得上报 action');
+    expect(c.card, isNull);
+    expect(c.claiming, isFalse);
+  });
+
+  test('关→开代际隔离：旧代际在飞领取失败不得污染新代际 claiming 或 errorKind', () async {
+    var claimCall = 0;
+    final oldClaimGate = Completer<void>();
+    final oldClaimEntered = Completer<void>();
+    final newClaimGate = Completer<void>();
+    final newClaimEntered = Completer<void>();
+    final origin = await _Server.start(
+      onTouch: () => _touchResponse([_bannerDelivery('cmp-gen')]),
+      onClaim: (_) async {
+        claimCall++;
+        if (claimCall == 1) {
+          oldClaimEntered.complete();
+          await oldClaimGate.future;
+          return {'__status__': 500, 'code': 500, 'msg': 'old-fail'};
+        }
+        newClaimEntered.complete();
+        await newClaimGate.future;
+        return _claimOk();
+      },
+    );
+
+    var enabled = true;
+    final c = MarketingController(
+      accountIdProvider: () async => 'acc-gen',
+      jwtProvider: (id) async => 'jwt-$id',
+      deviceMidProvider: () async => '00000000-0000-4000-8000-000000000001',
+      localeProvider: () => 'zh-CN',
+      appVersionProvider: () async => '0.1.0-test',
+      platformProvider: () => 'android',
+      originProvider: () => origin,
+      enabledProvider: () => enabled,
+    );
+
+    await c.pull(force: true);
+    final oldFuture = c.claim(captchaLauncher: _proofLauncher);
+    await oldClaimEntered.future;
+
+    enabled = false;
+    c.resetForDisabled();
+    enabled = true;
+    c.onFeatureEnabled();
+    await c.pull(force: true);
+    final newFuture = c.claim(captchaLauncher: _proofLauncher);
+    await newClaimEntered.future;
+    expect(c.claiming, isTrue);
+
+    // 旧请求返回 500：catch 与 finally 均不得复位新代际 claiming 或写 errorKind
+    oldClaimGate.complete();
+    await oldFuture;
+    expect(c.claiming, isTrue, reason: '旧代际 finally 不得复位新代际 claiming');
+    expect(c.errorKind, isNull, reason: '旧代际异常不得污染新代际 errorKind');
+
+    newClaimGate.complete();
+    await newFuture;
+    expect(c.claiming, isFalse);
+    expect(c.lastClaimedNames, ['GLM-5.3-Flash 300M tokens 额度']);
+  });
+
+  test('关→开快速切换：旧代际卡住的 pull 不阻塞新代际拉取，且收尾不覆写新代际 pulling', () async {
+    var touchCall = 0;
+    final oldTouchGate = Completer<void>();
+    final oldTouchEntered = Completer<void>();
+    final newTouchGate = Completer<void>();
+    final newTouchEntered = Completer<void>();
+    final origin = await _Server.start(
+      onTouch: () async {
+        touchCall++;
+        if (touchCall == 1) {
+          oldTouchEntered.complete();
+          await oldTouchGate.future;
+          return _touchResponse([_bannerDelivery('cmp-stale')]);
+        }
+        newTouchEntered.complete();
+        await newTouchGate.future;
+        return _touchResponse([_bannerDelivery('cmp-fresh')]);
+      },
+      onClaim: (_) async => _claimOk(),
+    );
+
+    var enabled = true;
+    final c = MarketingController(
+      accountIdProvider: () async => 'acc-f6',
+      jwtProvider: (id) async => 'jwt-$id',
+      deviceMidProvider: () async => '00000000-0000-4000-8000-000000000001',
+      localeProvider: () => 'zh-CN',
+      appVersionProvider: () async => '0.1.0-test',
+      platformProvider: () => 'android',
+      originProvider: () => origin,
+      enabledProvider: () => enabled,
+    );
+
+    final oldPull = c.pull(force: true);
+    await oldTouchEntered.future;
+
+    // 关→开后立刻发起新代际 pull，不得被旧代际 _inFlight 阻塞
+    enabled = false;
+    c.resetForDisabled();
+    enabled = true;
+    c.onFeatureEnabled();
+
+    final freshPull = c.pull(force: true);
+    await newTouchEntered.future;
+    expect(touchCall, 2, reason: '关→开后新代际 pull 必须绕过旧代际卡住的 _inFlight');
+    expect(c.pulling, isTrue);
+
+    // 旧代际结束时不得把新代际的 pulling 改成 false 或覆写卡片
+    oldTouchGate.complete();
+    await oldPull;
+    expect(c.pulling, isTrue, reason: '旧代际 finally 不得复位新代际 pulling');
+    expect(c.card, isNull);
+
+    newTouchGate.complete();
+    await freshPull;
+    expect(c.pulling, isFalse);
+    expect(c.card?.delivery.campaignId, 'cmp-fresh');
+  });
 }
 
 /// 代际测试用的等价投放模型（形状与 _bannerDelivery 夹具一致——解析器
@@ -805,7 +969,7 @@ Future<void> _until(bool Function() test) async {
 
 class _Server {
   static Future<Uri> start({
-    required Map<String, dynamic> Function() onTouch,
+    required FutureOr<Map<String, dynamic>> Function() onTouch,
     required Future<Map<String, dynamic>?> Function(String plan) onClaim,
     void Function(Map<String, dynamic>)? onAction,
     Map<String, dynamic>? Function()? onConfigs,
@@ -819,7 +983,7 @@ class _Server {
           : (jsonDecode(text) as Map).cast<String, dynamic>();
       Map<String, dynamic>? payload;
       if (req.uri.path == '/api/v1/marketing/touch') {
-        payload = onTouch();
+        payload = await onTouch();
       } else if (req.uri.path == '/api/v1/zcode-plan/billing/claim') {
         payload = await onClaim('${body['plan_id']}');
       } else if (req.uri.path == '/api/v1/client/configs') {

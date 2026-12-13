@@ -294,7 +294,7 @@ void main() {
       expect(wiringAccountName(a1), isNot(wiringAccountName(a2)));
     });
 
-    test('pickBestComputerForAccount：多电脑时优先选已在线/可连接而非首台离线', () {
+    test('planAccountSwitch：多电脑时优先选已在线/可连接而非首台离线', () {
       final p1 = _computer('sid-off', 'acc-a', mid: 'm1');
       final p2 = _computer('sid-reach', 'acc-a', mid: 'm2');
       final p3 = _computer('sid-on', 'acc-a', mid: 'm3');
@@ -311,24 +311,226 @@ void main() {
         complete: true,
         at: DateTime(2026),
       );
-      expect(
-        pickBestComputerForAccount(
-          accountId: 'acc-a',
-          profiles: [p1, p2],
-          phaseOf: (_) => LinkPhase.offline,
-          overview: overview,
-        )?.deviceSid,
-        'sid-reach',
+      WiringSwitchPlan plan(
+        List<AccountV2Profile> profiles,
+        LinkPhase Function(DeviceProfile) phaseOf,
+      ) => planAccountSwitch(
+        accountId: 'acc-a',
+        profiles: profiles,
+        phaseOf: phaseOf,
+        overview: overview,
       );
-      expect(
-        pickBestComputerForAccount(
-          accountId: 'acc-a',
-          profiles: [p1, p2, p3],
-          phaseOf: (p) => p.deviceSid == 'sid-on' ? LinkPhase.online : LinkPhase.offline,
-          overview: overview,
-        )?.deviceSid,
-        'sid-on',
+
+      final reach = plan([p1, p2], (_) => LinkPhase.offline);
+      expect(reach.kind, WiringSwitchKind.activate);
+      expect(reach.profile?.deviceSid, 'sid-reach');
+
+      final online = plan([
+        p1, p2,
+        p3,
+      ], (p) => p.deviceSid == 'sid-on' ? LinkPhase.online : LinkPhase.offline);
+      expect(online.kind, WiringSwitchKind.activate);
+      expect(online.profile?.deviceSid, 'sid-on');
+    });
+
+    test('planAccountSwitch：当前这台电脑就换到了该账号——改绑接回它，而不是激活名下别的电脑', () {
+      // 电脑端从 acc-a 换到 acc-b：当前电脑的档案仍绑在 acc-a、卡在等待桌面。
+      final active = _computer('sid-main', 'acc-a', mid: 'm-main');
+      final other = _computer('sid-on', 'acc-b', mid: 'm-on');
+      final overview = DesktopOverview(
+        bySid: const {
+          'sid-main': DesktopTarget(
+            kind: DesktopTargetKind.movedToAccount,
+            accountId: 'acc-b',
+            deviceSid: 'sid-main-new',
+            accountIds: ['acc-b'],
+          ),
+        },
+        complete: true,
+        at: DateTime(2026),
       );
+
+      final plan = planAccountSwitch(
+        accountId: 'acc-b',
+        profiles: [active, other],
+        phaseOf: (p) => p.deviceSid == 'sid-on'
+            ? LinkPhase.online
+            : LinkPhase.waitingDesktop,
+        overview: overview,
+        activeSid: 'sid-main',
+      );
+
+      expect(plan.kind, WiringSwitchKind.retarget);
+      expect(plan.profile?.deviceSid, 'sid-main');
+      expect(plan.target?.deviceSid, 'sid-main-new');
+      expect(plan.target?.accountId, 'acc-b');
+
+      // 换号的不是当前这台（当前电脑健在）：名下已在线的电脑照常优先。
+      final notActive = planAccountSwitch(
+        accountId: 'acc-b',
+        profiles: [active, other],
+        phaseOf: (p) =>
+            p.deviceSid == 'sid-on' ? LinkPhase.online : LinkPhase.waitingDesktop,
+        overview: overview,
+        activeSid: 'sid-on',
+      );
+      expect(notActive.kind, WiringSwitchKind.activate);
+      expect(notActive.profile?.deviceSid, 'sid-on');
+    });
+
+    test('planAccountSwitch：账号名下没有已绑定电脑时，接住换到该账号的那台', () {
+      // 名下零档案——旧实现在这里回「暂无电脑」，但那台电脑明明已登录该账号。
+      final home = _computer('sid-home', 'acc-a', mid: 'm-home');
+      final living = _computer('sid-living', 'acc-a', mid: 'm-living');
+      final overview = DesktopOverview(
+        bySid: const {
+          'sid-living': DesktopTarget(
+            kind: DesktopTargetKind.movedToAccount,
+            accountId: 'acc-b',
+            deviceSid: 'sid-living-new',
+            accountIds: ['acc-b'],
+          ),
+        },
+        complete: true,
+        at: DateTime(2026),
+      );
+
+      final plan = planAccountSwitch(
+        accountId: 'acc-b',
+        profiles: [home, living],
+        phaseOf: (p) => p.deviceSid == 'sid-home'
+            ? LinkPhase.online
+            : LinkPhase.waitingDesktop,
+        overview: overview,
+        activeSid: 'sid-home',
+      );
+
+      expect(plan.kind, WiringSwitchKind.retarget);
+      expect(plan.profile?.deviceSid, 'sid-living');
+      expect(plan.target?.accountId, 'acc-b');
+    });
+
+    test('planAccountSwitch：名下只有离线电脑时，云端在线新电脑优先', () {
+      final off = _computer('sid-off', 'acc-a', mid: 'm-off');
+      final overview = DesktopOverview(
+        bySid: const {
+          'sid-off': DesktopTarget(
+            kind: DesktopTargetKind.offline,
+            accountIds: [],
+          ),
+        },
+        discoveredOnline: const [
+          DiscoveredDesktop(
+            accountId: 'acc-a',
+            deviceSid: 'sid-cloud',
+            deviceMid: 'm-cloud',
+          ),
+        ],
+        complete: true,
+        at: DateTime(2026),
+      );
+
+      final plan = planAccountSwitch(
+        accountId: 'acc-a',
+        profiles: [off],
+        phaseOf: (_) => LinkPhase.offline,
+        overview: overview,
+      );
+
+      expect(plan.kind, WiringSwitchKind.discover);
+      expect(plan.discovered?.deviceSid, 'sid-cloud');
+    });
+
+    test('planAccountSwitch：换到别的账号的电脑不算候选；确实没有电脑才是 none', () {
+      // 绑在 acc-a 的这台已经换到 acc-b 去了——激活它只会一直等。
+      final movedAway = _computer('sid-away', 'acc-a', mid: 'm-away');
+      final overview = DesktopOverview(
+        bySid: const {
+          'sid-away': DesktopTarget(
+            kind: DesktopTargetKind.movedToAccount,
+            accountId: 'acc-b',
+            deviceSid: 'sid-away-new',
+            accountIds: ['acc-b'],
+          ),
+        },
+        complete: true,
+        at: DateTime(2026),
+      );
+
+      final plan = planAccountSwitch(
+        accountId: 'acc-a',
+        profiles: [movedAway],
+        phaseOf: (_) => LinkPhase.waitingDesktop,
+        overview: overview,
+      );
+
+      expect(plan.kind, WiringSwitchKind.none);
+    });
+
+    test('planAccountSwitch：同账号换身份走改指；同机器码多连接留给设备列表挑', () {
+      final re = _computer('sid-re', 'acc-a', mid: 'm-re');
+      final amb = _computer('sid-amb', 'acc-b', mid: 'm-amb');
+      final overview = DesktopOverview(
+        bySid: const {
+          'sid-re': DesktopTarget(
+            kind: DesktopTargetKind.reregistered,
+            accountId: 'acc-a',
+            deviceSid: 'sid-re-new',
+            accountIds: ['acc-a'],
+          ),
+          'sid-amb': DesktopTarget(
+            kind: DesktopTargetKind.ambiguous,
+            accountIds: ['acc-a', 'acc-b'],
+          ),
+        },
+        complete: true,
+        at: DateTime(2026),
+      );
+
+      final rePlan = planAccountSwitch(
+        accountId: 'acc-a',
+        profiles: [re, amb],
+        phaseOf: (_) => LinkPhase.waitingDesktop,
+        overview: overview,
+      );
+      expect(rePlan.kind, WiringSwitchKind.retarget);
+      expect(rePlan.target?.deviceSid, 'sid-re-new');
+
+      final ambPlan = planAccountSwitch(
+        accountId: 'acc-b',
+        profiles: [re, amb],
+        phaseOf: (_) => LinkPhase.waitingDesktop,
+        overview: overview,
+      );
+      expect(ambPlan.kind, WiringSwitchKind.choose);
+      expect(ambPlan.profile?.deviceSid, 'sid-amb');
+    });
+
+    test('planAccountSwitch：绑在别的账号、已换号且同机器码多连接的目标含该账号——去设备列表挑，不落 none',
+        () {
+      // 这台电脑在右列写着「多个在线连接」，其中一个连接就在目标账号下——
+      // 规则③此前只认 movedToAccount，落到 none（提示「暂无电脑」）。
+      final away = _computer('sid-amb', 'acc-a', mid: 'm-amb');
+      final overview = DesktopOverview(
+        bySid: const {
+          'sid-amb': DesktopTarget(
+            kind: DesktopTargetKind.ambiguous,
+            accountIds: ['acc-a', 'acc-b'],
+          ),
+        },
+        complete: true,
+        at: DateTime(2026),
+      );
+
+      final plan = planAccountSwitch(
+        accountId: 'acc-b',
+        profiles: [away],
+        phaseOf: (_) => LinkPhase.waitingDesktop,
+        overview: overview,
+      );
+
+      expect(plan.kind, WiringSwitchKind.choose);
+      expect(plan.profile?.deviceSid, 'sid-amb');
     });
   });
 

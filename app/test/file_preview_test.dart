@@ -12,10 +12,9 @@ import 'package:zpocket/ui/conversation_page.dart';
 import 'package:zpocket/ui/diff_viewer_page.dart';
 import 'package:zpocket/ui/file_preview.dart';
 
-/// 生成文件预览·网页档（file-preview-1，2026-10-29 用户拍板「只做 html
-/// 的部分」）：协议无任意文件字节读取通道——唯一原生路径=新建 html 全文
-/// 随 fileChanges 到达，本地 WebView 渲染（零提示词零额度）。图片/PDF
-/// 档经用户拍板不做。本文件锁：纯函数（全文拼装/扩展名判定/导航白名单）
+/// 生成文件预览·网页档：HTML 继续使用 fileChanges 全文拼装；Agent PDF
+/// 对话卡另有 Host file.readFileRange 通道，两路不混用。
+/// 本文件锁：纯函数（全文拼装/扩展名判定/导航白名单）
 /// + 旅程（新建 html 行进渲染页、编辑 html 与代码文件仍进 diff）。
 
 class _Bridge implements BridgeSession {

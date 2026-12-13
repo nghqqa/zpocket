@@ -6,6 +6,8 @@ import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 
 import '../core/artifact_share.dart' show kArtifactShareBlockBytes;
+import '../core/l10n.dart' show l10nParens;
+import '../core/pdf_bytes.dart' as pdf_bytes;
 import '../core/localized_text.dart';
 import '../core/payload_guard.dart';
 import '../core/theme.dart';
@@ -169,22 +171,7 @@ bool artifactLooksPdfByExtension(String titleOrId) =>
 
 /// 首块字节嗅探 PDF 魔数（跳过可选 UTF-8 BOM 与前导 ASCII 空白后锚定 `%PDF-`，
 /// 避免正文引用 `%PDF-` 的纯文本/代码文件被误判为 PDF）。
-bool sniffPdfMagic(List<int> b) {
-  var i = 0;
-  if (b.length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) {
-    i = 3;
-  }
-  while (i < b.length &&
-      (b[i] == 0x20 || b[i] == 0x09 || b[i] == 0x0A || b[i] == 0x0D)) {
-    i++;
-  }
-  if (i + 5 > b.length) return false;
-  return b[i] == 0x25 && // %
-      b[i + 1] == 0x50 && // P
-      b[i + 2] == 0x44 && // D
-      b[i + 3] == 0x46 && // F
-      b[i + 4] == 0x2D; // -
-}
+bool sniffPdfMagic(List<int> b) => pdf_bytes.sniffPdfMagic(b);
 
 /// 首块字节嗅探（PNG/JPEG/GIF/WEBP/BMP 魔数；扩展名缺失或被骗时兜底）。
 bool sniffImageMagic(List<int> b) {
@@ -279,6 +266,258 @@ String _relTime(int? epochMs) {
   if (diff < 3_600_000) return '${diff ~/ 60_000} 分钟前';
   if (diff < 86_400_000) return '${diff ~/ 3_600_000} 小时前';
   return '${diff ~/ 86_400_000} 天前';
+}
+
+/// （4.1.2 并行工作流阶段计数与失败汇总）：单阶段计数桶。
+class WorkflowPhaseCount {
+  final String? phaseName;
+  final int actors;
+  final int settled;
+  final int failed;
+  final int nodesSettled;
+
+  const WorkflowPhaseCount({
+    this.phaseName,
+    required this.actors,
+    required this.settled,
+    required this.failed,
+    this.nodesSettled = 0,
+  });
+}
+
+/// 从快照 `workflowRuns` 投影提取的并行阶段/执行体/失败与未列出节点汇总。
+class WorkflowRunParallelSummary {
+  final String? currentPhase;
+  final int actorsTotal;
+  final int actorsSettled;
+  final int actorsFailed;
+  final bool hasActorCounts;
+  final int nodesUnlisted;
+  final int nodesUnlistedSettled;
+  final List<WorkflowPhaseCount> phases;
+
+  const WorkflowRunParallelSummary({
+    this.currentPhase,
+    required this.actorsTotal,
+    required this.actorsSettled,
+    required this.actorsFailed,
+    required this.hasActorCounts,
+    required this.nodesUnlisted,
+    required this.nodesUnlistedSettled,
+    this.phases = const [],
+  });
+}
+
+int? _nonNegWorkflowInt(Object? raw) {
+  final n = intOf(raw);
+  if (n == null) return null;
+  return n < 0 ? 0 : n;
+}
+
+int? _nonNegWorkflowOrdinal(Object? raw) {
+  final n = intOf(raw);
+  return (n == null || n < 0) ? null : n;
+}
+
+String? _nonEmptyWorkflowText(Object? raw) {
+  if (raw == null) return null;
+  final s = '$raw'.trim();
+  return s.isEmpty ? null : s;
+}
+
+/// 宽容解析官方 4.1.2 `WorkflowRunState`（兼容嵌套 `actors`/`nodes`/
+/// `unlistedByPhase`/`usage.nodesUnlisted*` 及平铺数值载荷）：
+/// - 全部数值经 [intOf] 宽容解析，null/非法字符串绝不崩帧；
+/// - 缺字段或旧桌面零信号时返回 null（保持详情页零变化）；
+/// - 失败数仅作状态呈现，绝不推断可恢复或新增自动重试。
+WorkflowRunParallelSummary? extractWorkflowRunParallelSummary(
+  Map<String, dynamic>? run,
+) {
+  if (run == null) return null;
+  var currentPhase =
+      _nonEmptyWorkflowText(run['currentPhase']) ??
+      _nonEmptyWorkflowText(run['phaseName']);
+
+  // 1) 按官方并行概览的聚合口径，从 nodes 汇总每个已列出执行体的终态与失败状态。
+  final nodeByActor =
+      <String, ({bool any, bool live, bool failed})>{};
+  final rawNodes = run['nodes'];
+  if (rawNodes is List) {
+    for (final item in rawNodes) {
+      if (item is! Map) continue;
+      final siteId = _nonEmptyWorkflowText(item['actorSiteId']);
+      final ordinal = _nonNegWorkflowOrdinal(item['actorOrdinal']);
+      if (siteId == null || ordinal == null) continue;
+      final key = '$siteId\x00$ordinal';
+      final prev = nodeByActor[key] ?? (any: false, live: false, failed: false);
+      final phase = '${item['phase'] ?? ''}';
+      final outcome = '${item['outcome'] ?? ''}';
+      final isLive = phase.isNotEmpty && phase != 'settled';
+      final isFailed = outcome == 'failed' || outcome == 'cancelled';
+      nodeByActor[key] = (
+        any: true,
+        live: prev.live || isLive,
+        failed: prev.failed || isFailed,
+      );
+    }
+  }
+
+  final bucketOrder = <String?>[];
+  final buckets =
+      <String?, ({int actors, int settled, int failed, int nodesSettled})>{};
+  void addBucket(
+    String? phaseName, {
+    int actors = 0,
+    int settled = 0,
+    int failed = 0,
+    int nodesSettled = 0,
+  }) {
+    if (!buckets.containsKey(phaseName)) {
+      bucketOrder.add(phaseName);
+      buckets[phaseName] = (actors: 0, settled: 0, failed: 0, nodesSettled: 0);
+    }
+    final cur = buckets[phaseName]!;
+    buckets[phaseName] = (
+      actors: cur.actors + actors,
+      settled: cur.settled + settled,
+      failed: cur.failed + failed,
+      nodesSettled: cur.nodesSettled + nodesSettled,
+    );
+  }
+
+  var actorsTotal = 0;
+  var actorsSettled = 0;
+  var actorsFailed = 0;
+  var hasActorCounts = false;
+
+  // 2) 已列出执行体（官方 List<Actor>）或平铺数值字段。
+  final rawActors = run['actors'];
+  if (rawActors is List) {
+    for (final item in rawActors) {
+      if (item is! Map) continue;
+      final aPhase = _nonEmptyWorkflowText(item['phaseName']);
+      final status = '${item['status'] ?? ''}';
+      final outcome = '${item['outcome'] ?? ''}';
+      final siteId = _nonEmptyWorkflowText(item['siteId']);
+      final ordinal = _nonNegWorkflowOrdinal(item['ordinal']);
+      final ns = (siteId != null && ordinal != null)
+          ? nodeByActor['$siteId\x00$ordinal']
+          : null;
+      final failed =
+          outcome == 'failed' ||
+          outcome == 'cancelled' ||
+          status == 'failed' ||
+          status == 'errored' ||
+          (ns?.failed == true);
+      // 对齐官方概览口径：仍在跑后续/重试节点（ns.live==true）的 actor
+      // 即使早先节点失败也不得计为已结束（settled）。
+      final settled =
+          status == 'completed' ||
+          status == 'failed' ||
+          status == 'errored' ||
+          status == 'cancelled' ||
+          (ns != null && ns.any && !ns.live);
+      actorsTotal += 1;
+      if (settled) actorsSettled += 1;
+      if (failed) actorsFailed += 1;
+      hasActorCounts = true;
+      addBucket(
+        aPhase,
+        actors: 1,
+        settled: settled ? 1 : 0,
+        failed: failed ? 1 : 0,
+      );
+    }
+  } else {
+    final flatActors = _nonNegWorkflowInt(rawActors);
+    final flatSettled = _nonNegWorkflowInt(run['actorsSettled']);
+    final flatFailed = _nonNegWorkflowInt(run['actorsFailed']);
+    if (flatActors != null || flatSettled != null || flatFailed != null) {
+      final a = flatActors ?? 0;
+      final s = flatSettled ?? 0;
+      final f = flatFailed ?? 0;
+      if (a > 0 || s > 0 || f > 0) {
+        actorsTotal += a;
+        actorsSettled += s;
+        actorsFailed += f;
+        hasActorCounts = true;
+        if (currentPhase != null) {
+          addBucket(currentPhase, actors: a, settled: s, failed: f);
+        }
+      }
+    }
+  }
+
+  // 3) 未列出阶段汇总（官方 4.1.2 `unlistedByPhase`）。
+  final rawUnlisted = run['unlistedByPhase'];
+  if (rawUnlisted is List) {
+    for (final item in rawUnlisted) {
+      if (item is! Map) continue;
+      final bPhase = _nonEmptyWorkflowText(item['phaseName']);
+      final a = _nonNegWorkflowInt(item['actors']) ?? 0;
+      final s = _nonNegWorkflowInt(item['actorsSettled']) ?? 0;
+      final f = _nonNegWorkflowInt(item['actorsFailed']) ?? 0;
+      final ns = _nonNegWorkflowInt(item['settled']) ?? 0;
+      if (a == 0 && s == 0 && f == 0 && ns == 0 && bPhase == null) continue;
+      actorsTotal += a;
+      actorsSettled += s;
+      actorsFailed += f;
+      if (a > 0 || s > 0 || f > 0) hasActorCounts = true;
+      addBucket(
+        bPhase,
+        actors: a,
+        settled: s,
+        failed: f,
+        nodesSettled: ns,
+      );
+    }
+  }
+
+  // 4) 未列出节点（官方 `usage.nodesUnlisted*` 优先，兼顾顶层平铺兜底）。
+  final usage = mapOf(run['usage']);
+  final nodesUnlisted =
+      _nonNegWorkflowInt(usage?['nodesUnlisted']) ??
+      _nonNegWorkflowInt(run['nodesUnlisted']) ??
+      0;
+  final nodesUnlistedSettled =
+      _nonNegWorkflowInt(usage?['nodesUnlistedSettled']) ??
+      _nonNegWorkflowInt(run['nodesUnlistedSettled']) ??
+      0;
+
+  final phaseList = <WorkflowPhaseCount>[
+    for (final key in bucketOrder)
+      if (buckets[key] != null &&
+          (buckets[key]!.actors > 0 ||
+              buckets[key]!.settled > 0 ||
+              buckets[key]!.failed > 0 ||
+              buckets[key]!.nodesSettled > 0))
+        WorkflowPhaseCount(
+          phaseName: key,
+          actors: buckets[key]!.actors,
+          settled: buckets[key]!.settled,
+          failed: buckets[key]!.failed,
+          nodesSettled: buckets[key]!.nodesSettled,
+        ),
+  ];
+
+  if (currentPhase == null &&
+      !hasActorCounts &&
+      nodesUnlisted == 0 &&
+      nodesUnlistedSettled == 0 &&
+      phaseList.isEmpty) {
+    return null;
+  }
+
+  return WorkflowRunParallelSummary(
+    currentPhase: currentPhase,
+    actorsTotal: actorsTotal,
+    actorsSettled: actorsSettled,
+    actorsFailed: actorsFailed,
+    hasActorCounts: hasActorCounts,
+    nodesUnlisted: nodesUnlisted,
+    nodesUnlistedSettled: nodesUnlistedSettled,
+    phases: phaseList,
+  );
 }
 
 /// run 摘要联接（目录/详情两入口唯一实现）：优先 runId、回退 toolCallId
@@ -390,7 +629,7 @@ class _WorkflowRunsPageState extends State<WorkflowRunsPage> {
   /// B-/C-（2026-11-14）：演示模式批 原实现读 RPC 行的
   /// artifacts——RPC schema（transport.ts v4ConversationWorkflowRun
   /// SummarySchema.strict）根本没有该字段，artifacts 只在快照投影里，
-  /// 生产环境计数恒 0、测试夹具自造字段掩盖（fullsweep 同型事故）。
+  /// 生产环境计数恒 0、测试夹具自造字段掩盖。
   /// 修=与 lastEventSequence 同源联接投影 artifacts。
   Map<String, dynamic> _withProjectedLastEvent(
     Map<String, dynamic> run,
@@ -1246,7 +1485,9 @@ class _WorkflowRunDetailPageState extends State<WorkflowRunDetailPage> {
         messenger.showSnackBar(const SnackBar(content: Text('该产物没有可读的文本内容')));
         return;
       }
-      final displayName = truncated ? '$name（${tr('内容过长已截断')}）' : name;
+      final displayName = truncated
+          ? '$name${l10nParens(tr('内容过长已截断'))}'
+          : name;
       // 截断标记透传 html 预览页（A-M3/B-：半份 html 不给分享）；
       // 落盘文件名与显示标题解耦（截断标记不进文件名）。
       // 早前批次：截断的预览不是完整文件——文本页分享入口仅在
@@ -1422,9 +1663,233 @@ class _WorkflowRunDetailPageState extends State<WorkflowRunDetailPage> {
     if (mounted) unawaited(_load());
   }
 
+  /// 并行工作流阶段/执行体/失败与未列出节点紧凑概览卡（缺字段或旧桌面
+  /// 零占位；失败仅作状态呈现，不新增重试也不改 resumable 门控）。
+  Widget? _parallelSummaryCard(BuildContext context) {
+    final run = _projectionRun(AppStateScope.of(context));
+    final summary = extractWorkflowRunParallelSummary(run);
+    if (summary == null) return null;
+    final c = context.colors;
+
+    Widget pill({
+      required Key key,
+      required String label,
+      required Color fg,
+      required Color bg,
+    }) => Container(
+      key: key,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      child: Text(
+        label,
+        translate: false,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: AppType.uiXs,
+          fontWeight: FontWeight.w500,
+          color: fg,
+        ),
+      ),
+    );
+
+    final showPhaseRows =
+        summary.phases.length > 1 ||
+        (summary.phases.length == 1 &&
+            summary.phases.first.phaseName != null &&
+            summary.phases.first.phaseName != summary.currentPhase);
+
+    return Padding(
+      key: const ValueKey('workflow-parallel-summary'),
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+        decoration: BoxDecoration(
+          color: c.card,
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          border: Border.all(color: c.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(
+                    Icons.hub_outlined,
+                    size: 15,
+                    color: c.foregroundSubtle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    summary.currentPhase != null
+                        ? '${tr('当前阶段：')}${summary.currentPhase}'
+                        : tr('并行阶段概览'),
+                    translate: false,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.uiCaption,
+                      fontWeight: FontWeight.w600,
+                      color: c.foreground,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (summary.hasActorCounts ||
+                summary.actorsFailed > 0 ||
+                summary.nodesUnlisted > 0 ||
+                summary.nodesUnlistedSettled > 0) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (summary.hasActorCounts)
+                    pill(
+                      key: const ValueKey('workflow-summary-actors'),
+                      label:
+                          '${tr('执行体')} ${summary.actorsSettled}/${summary.actorsTotal}',
+                      fg: c.foregroundSubtle,
+                      bg: c.foregroundSubtlest.withValues(alpha: 0.12),
+                    ),
+                  if (summary.actorsFailed > 0)
+                    pill(
+                      key: const ValueKey('workflow-summary-failed'),
+                      label: '${tr('失败')} ${summary.actorsFailed}',
+                      fg: c.destructive,
+                      bg: c.destructive.withValues(alpha: 0.12),
+                    ),
+                  if (summary.nodesUnlisted > 0 ||
+                      summary.nodesUnlistedSettled > 0)
+                    pill(
+                      key: const ValueKey('workflow-summary-unlisted-nodes'),
+                      label:
+                          (summary.nodesUnlisted > 0 &&
+                              summary.nodesUnlistedSettled > 0)
+                          ? '${tr('未列出节点')} ${summary.nodesUnlistedSettled}/${summary.nodesUnlisted}'
+                          : '${tr('未列出节点')} ${summary.nodesUnlisted > 0 ? summary.nodesUnlisted : summary.nodesUnlistedSettled}',
+                      fg: c.foregroundSubtle,
+                      bg: c.foregroundSubtlest.withValues(alpha: 0.12),
+                    ),
+                ],
+              ),
+            ],
+            if (showPhaseRows) ...[
+              const SizedBox(height: 8),
+              Divider(height: 1, color: c.border),
+              const SizedBox(height: 6),
+              for (final p in summary.phases) ...[
+                Builder(
+                  builder: (_) {
+                    final isCurrent =
+                        summary.currentPhase != null &&
+                        p.phaseName == summary.currentPhase;
+                    final countText = p.actors > 0
+                        ? '${p.settled}/${p.actors}'
+                        : '${tr('节点')} ${p.nodesSettled}';
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Row(
+                        children: [
+                          if (isCurrent) ...[
+                            Container(
+                              width: 5,
+                              height: 5,
+                              decoration: BoxDecoration(
+                                color: c.brandAccent,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          Expanded(
+                            child: Text(
+                              p.phaseName ?? tr('未命名阶段'),
+                              translate: false,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                fontWeight: isCurrent
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: isCurrent
+                                    ? c.foreground
+                                    : c.foregroundSubtle,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            countText,
+                            translate: false,
+                            style: TextStyle(
+                              fontSize: AppType.uiXs,
+                              fontFamily: 'monospace',
+                              color: isCurrent
+                                  ? c.foreground
+                                  : c.foregroundSubtle,
+                            ),
+                          ),
+                          if (p.failed > 0) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              '${tr('失败')} ${p.failed}',
+                              translate: false,
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                fontWeight: FontWeight.w500,
+                                color: c.destructive,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final actionHeader = _runActionHeader(context);
+    final convState =
+        AppStateScope.of(context).conversationStates[widget.sessionId];
+    Widget buildProjectionHeaders(BuildContext ctx) {
+      final actionHeader = _runActionHeader(ctx);
+      final lineage = _lineageHeader(ctx);
+      final parallelSummary = _parallelSummaryCard(ctx);
+      if (actionHeader == null && lineage.isEmpty && parallelSummary == null) {
+        return const SizedBox.shrink();
+      }
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 批C：恢复/配置动作区（投影缺席零占位）。
+          if (actionHeader != null) actionHeader,
+          // 修订链血缘（supersededBy/resumedFrom；无血缘时零占位）。
+          ...lineage,
+          // 并行工作流阶段计数与失败汇总（缺字段零占位）。
+          if (parallelSummary != null) parallelSummary,
+        ],
+      );
+    }
+
     return Scaffold(
       backgroundColor: context.colors.background,
       appBar: AppBar(
@@ -1459,10 +1924,13 @@ class _WorkflowRunDetailPageState extends State<WorkflowRunDetailPage> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
               children: [
-                // 批C：恢复/配置动作区（投影缺席零占位）。
-                if (actionHeader != null) actionHeader,
-                // 修订链血缘（supersededBy/resumedFrom；无血缘时零占位）。
-                ..._lineageHeader(context),
+                if (convState != null)
+                  ListenableBuilder(
+                    listenable: convState,
+                    builder: (ctx, _) => buildProjectionHeaders(ctx),
+                  )
+                else
+                  buildProjectionHeaders(context),
                 if (_events.isNotEmpty) ...[
                   Text(
                     _eventsTitle,
@@ -2150,7 +2618,9 @@ class BinaryArtifactPage extends StatelessWidget {
         backgroundColor: context.colors.background,
         surfaceTintColor: Colors.transparent,
         title: Text(
-          truncated ? '$title（${tr('内容过长已截断')}）' : title,
+          truncated
+              ? '$title${l10nParens(tr('内容过长已截断'))}'
+              : title,
           translate: false,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,

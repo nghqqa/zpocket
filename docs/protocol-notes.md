@@ -178,6 +178,20 @@ Messages carry only references. Bytes move in a chunked transaction:
 `attachmentCommitV4` returning the reference. The total is capped at 20 MiB.
 Downloads use `attachmentReadV4` with offset/limit until exhausted.
 
+### Reading other files (desktop `file` channel)
+
+Two other reads exist beside attachments:
+
+- **Files the assistant references in a reply** (PDF preview cards): the
+  desktop's `file` channel answers `checkFilesExist`, `stat` and
+  `readFileRange`; the app fetches on demand only after a tap, in 256 KiB
+  chunks, checks size, modification time and the PDF signature, and renders
+  up to 16 MiB in-app. Older desktops fall back to `readMediaPreview`
+  (bounded by the host's 8 MiB legacy cap).
+- **Attachment text/PDF preview**: the same `attachmentReadV4`, given an
+  exact `target{rowId,entityId}` plus `attachmentIndex`, returns the bytes
+  for text (≤512 KiB) and PDF (≤16 MiB) preview.
+
 ## 6. Interactions and notifications
 
 There is **no separate mobile push channel**. Every notification is derived

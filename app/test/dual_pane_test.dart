@@ -424,7 +424,7 @@ void main() {
     expect(convDx, lessThan(10), reason: '整页推入（左上角贴边）');
   });
 
-  // ---- dual-pane-collapse-1：整栏收起/展开 + 任务栏 inset 自适应 ----
+  // ---- 早前批次：整栏收起/展开 + 任务栏 inset 自适应 ----
   // （vivo X Fold 6 真机反馈：左栏无展开收起选项；系统任务栏遮列表末项）
 
   testWidgets('整栏收起/展开：收起钮在「最近/项目」行尾，收起后左缘展开把手', (tester) async {
@@ -546,7 +546,7 @@ void main() {
     expect(listNoBar.padding?.resolve(TextDirection.ltr).bottom, 88,
         reason: '任务栏关闭：inset 缩回，内容铺到边缘');
   });
-  testWidgets('③H2 钉死：原生直推支路不可删（vivo viewPadding=0 场景）', (tester) async {
+  testWidgets('钉死：原生直推支路不可删（vivo viewPadding=0 场景）', (tester) async {
     await tester.binding.setSurfaceSize(const Size(840, 800));
     addTearDown(() {
       tester.view.viewPadding = FakeViewPadding.zero;
@@ -580,7 +580,7 @@ void main() {
         reason: '88+max(80,50)=168（MediaQuery 支路仍有效时取大）');
   });
 
-  testWidgets('③H1 钉死：收起态空态有展开/新建出口（死画面修复）', (tester) async {
+  testWidgets('钉死：收起态空态有展开/新建出口（死画面修复）', (tester) async {
     await tester.binding.setSurfaceSize(const Size(840, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final app = _DualPaneApp();

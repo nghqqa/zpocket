@@ -1,5 +1,5 @@
-// iOS 发布面资产守卫（早前批次，；ios_project_guard_test
-// 同族）：图标/启动屏/隐私清单/双语权限文案/工程登记的静态断言——
+// iOS 发布面资产守卫（与 ios_project_guard_test 同族）：图标/启动屏/
+// 隐私清单/双语权限文案/工程登记的静态断言——
 // Windows 无 Xcode，配置漂移在本地测试步即拦。
 import 'dart:io';
 

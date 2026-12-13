@@ -96,13 +96,42 @@ class _MultiAccountApp extends AppState {
   Future<void> activate(DeviceProfile profile) async {
     activated = profile;
     activeProfile = profile;
+    // 真实注册表在激活收尾统一同步当前账号（_syncCurrentAccount）：「当前
+    // 账号」跟着「当前电脑」走。页面不再自己写指针——否则激活失败时指针
+    // 已切、电脑没切，两个「当前」又分叉。
+    final accountId = (profile as AccountV2Profile).accountId;
+    if (accountId != null) await accountStore.setLastUsed(accountId);
     notifyListeners();
   }
+
+  // 设备清单取得到（两台电脑各自在线、还绑在原账号下）：「设为当前」以最新
+  // 清单为准，目标账号的清单没取到时会中止并提示（account_wiring_test 有
+  // 专例）。测试环境没有网络，不桩的话清单恒取不到。
+  @override
+  Future<DesktopOverview> desktopOverview({bool force = false}) async =>
+      DesktopOverview(
+        bySid: const {
+          'sid-a': DesktopTarget(
+            kind: DesktopTargetKind.onlineBound,
+            accountId: 'acc-a',
+            deviceSid: 'sid-a',
+            accountIds: ['acc-a'],
+          ),
+          'sid-b': DesktopTarget(
+            kind: DesktopTargetKind.onlineBound,
+            accountId: 'acc-b',
+            deviceSid: 'sid-b',
+            accountIds: ['acc-b'],
+          ),
+        },
+        complete: true,
+        at: DateTime(2026),
+      );
 
   Future<void> seed() async {
     await accountStore.save(jwt: _jwt('acc-a'), provider: 'bigmodel');
     await accountStore.save(jwt: _jwt('acc-b'), provider: 'zai');
-    // multi-account-ux-1 批2：添加不再自动切当前——显式设为当前（复现
+    // 添加不再自动切当前——显式设为当前（复现
     // 「后登录的账号成为当前」的现实路径：用户在账号管理点「设为当前」）。
     await accountStore.setLastUsed('acc-b');
     final ps = store;
@@ -178,7 +207,7 @@ void main() {
     expect(find.byKey(const ValueKey('account-remove-ok')), findsOneWidget);
   });
 
-  // 2026-11-05 反馈③：真机（大字号）账号行被「设为当前」+双图标挤到标题
+  // 大字号下账号行被「设为当前」+双图标挤到标题
   // 断词（bigm/odel）、副标题不可读。连线图的账号块是固定列宽的紧凑块——
   // 1.3× 字号下标题仍单行、整页无溢出异常。
   testWidgets('账号块 1.3× 字号：标题不断词不溢出', (tester) async {

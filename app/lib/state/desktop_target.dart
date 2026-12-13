@@ -247,17 +247,23 @@ List<DiscoveredDesktop> discoverOnlineDesktops({
 /// 「账号与电脑」连线图的概览：各账号设备清单一次取齐后，给每台电脑
 /// 各自定位（键＝档案 deviceSid）并汇总同账号在线待连电脑。[complete]＝
 /// 所有账号的清单都取到了；false 时缺的账号只能当「查不到」，界面提示
-/// 状态可能不准。
+/// 状态可能不准。缺的是哪几个账号见 [missingAccountIds]——「某账号名下
+/// 没有电脑」这类结论只对不在其中的账号成立。
 class DesktopOverview {
   const DesktopOverview({
     required this.bySid,
     required this.complete,
     required this.at,
     this.discoveredOnline = const [],
+    this.missingAccountIds = const {},
   });
 
   final Map<String, DesktopTarget> bySid;
   final List<DiscoveredDesktop> discoveredOnline;
+
+  /// 清单没取到的账号。它们名下的电脑在 [bySid]／[discoveredOnline] 里一律
+  /// 查不到，不能据此说「名下没有电脑」或「已换到别的账号」。
+  final Set<String> missingAccountIds;
   final bool complete;
   final DateTime at;
 }

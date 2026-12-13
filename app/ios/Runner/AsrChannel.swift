@@ -99,7 +99,7 @@ private final class AsrChannelHandler {
   /// 直接返回 false，Dart 把 false 缓存整会话——语音入口永久消失，用户
   /// 连「权限被拒」的提示和恢复出口都看不到。权限在 start 内两段式请求，
   /// 被拒经 error 事件（code 9）反馈，由 Dart 面板给「去设置」出口。
-  /// 修复（早前批次 对抗审查 /低10）：也不再耦合服务级
+  /// 修复（对抗审查发现）：也不再耦合服务级
   /// isAvailable（随网络波动），离线启动不会让入口消失；识别开始后的
   /// 真实服务不可用经 error 事件反馈（start 内有 isAvailable 二次校验）。
   private func isAvailable(_ result: FlutterResult) {

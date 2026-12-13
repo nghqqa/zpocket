@@ -54,6 +54,12 @@ class _AccountWiringViewState extends State<AccountWiringView> {
   /// 仍标 offline 也立刻呈现「连接中…」）。
   final Set<String> _connectingSids = {};
 
+  /// 「正在连接…」发出后的上线观察窗：真实的激活/改指对「电脑没开」从不
+  /// 抛错（建栈后异步 start），只有这一句乐观提示——窗口内没等到在线就补
+  /// 一条失败提示。随页面销毁取消，不能在退出后 setState。
+  Timer? _switchWatch;
+  static const _switchWatchWindow = Duration(seconds: 12);
+
   @override
   void initState() {
     super.initState();
@@ -81,6 +87,7 @@ class _AccountWiringViewState extends State<AccountWiringView> {
 
   @override
   void dispose() {
+    _switchWatch?.cancel();
     _listened?.removeListener(_onAppChanged);
     for (final c in _dialogControllers) {
       c.dispose();
@@ -128,24 +135,73 @@ class _AccountWiringViewState extends State<AccountWiringView> {
     return accountId;
   }
 
-  Future<void> _refreshOverview({bool force = false}) async {
+  /// 刷新各账号设备清单。返回本次是否真的拿到了概览——取不到/页面已退出
+  /// 时返回 false：调用方不能拿上一次的旧概览当结论（「设为当前」会按过期
+  /// 目标改绑档案，随后一直等桌面）。`force: true` 时 `desktopOverview`
+  /// 可能复用一个切换前刚发起的在途请求——几秒前的概览也是概览，只要它
+  /// 是完整的就能用（完整性由调用方另行核对）。
+  Future<bool> _refreshOverview({bool force = false}) async {
     final app = AppStateScope.of(context);
     setState(() => _overviewLoading = true);
     try {
       final overview = await app.desktopOverview(force: force);
-      if (mounted) setState(() => _overview = overview);
+      if (!mounted) return false;
+      setState(() => _overview = overview);
+      return true;
     } on Object {
       // 取不到就保持未知：连线按中性画，界面提示状态可能不准，不弹错。
+      return false;
     } finally {
       if (mounted) setState(() => _overviewLoading = false);
     }
   }
 
-  void _showSnack(String message) {
+  /// 提示条内容：不带图标时就是一行文字（与此前逐像素一致）；带图标时
+  /// 图标在左、文字占满余宽。
+  Widget _snackContent(String message, {IconData? icon}) => icon == null
+      ? Text(message, translate: false)
+      : Row(
+          children: [
+            Icon(
+              icon,
+              size: 18,
+              color: Theme.of(context).colorScheme.onInverseSurface,
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: Text(message, translate: false)),
+          ],
+        );
+
+  void _showSnack(
+    String message, {
+    IconData? icon,
+    Duration duration = const Duration(seconds: 2),
+  }) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(
-        content: Text(message, translate: false),
-        duration: const Duration(seconds: 2),
+        content: _snackContent(message, icon: icon),
+        duration: duration,
+      ),
+    );
+  }
+
+  /// 接不上时的提示。这条路径此前「点了没反应」，一掠而过的例行字条会让人
+  /// 再以为没点上：带错误图标、停 4 秒、可直接重试。
+  /// [message] 是「还没开始就没成」的另一档说法（清单没取到等）。
+  /// persist 必须显式关：本 SDK 的 SnackBar 带 action 时默认不过期。
+  void _showSwitchFailure(AppState app, String id, {String? message}) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 4),
+        persist: false,
+        content: _snackContent(
+          message ?? tr('切换当前账号失败，请重试'),
+          icon: Icons.error_outline,
+        ),
+        action: SnackBarAction(
+          label: tr('重试'),
+          onPressed: () => unawaited(_runSwitch(app, id)),
+        ),
       ),
     );
   }
@@ -279,12 +335,23 @@ class _AccountWiringViewState extends State<AccountWiringView> {
     final app = AppStateScope.of(context);
     final isCurrent = node.isCurrent;
     final id = account.id;
-    final switchTarget = pickBestComputerForAccount(
-      accountId: id,
-      profiles: app.profiles,
-      phaseOf: app.statusOf,
-      overview: _overview,
-    );
+    // 「设为当前」会顺带接哪台电脑，写在按钮上——弹层背后那张「暂无电脑」的
+    // 账号卡会把人往「只是换个当前账号」上引，而它其实会把换号的那台电脑
+    // 改绑过来。按打开弹层时的下落判断；点下去时会再强制刷新一次。
+    final usePlan = isCurrent
+        ? null
+        : planAccountSwitch(
+            accountId: id,
+            profiles: app.profiles,
+            phaseOf: app.statusOf,
+            overview: _overview,
+            activeSid: app.activeProfile?.deviceSid,
+          );
+    final useTarget = switch (usePlan?.kind) {
+      WiringSwitchKind.retarget => usePlan?.profile?.label,
+      WiringSwitchKind.discover => usePlan?.discovered?.displayName,
+      _ => null,
+    };
     final action = await showModalBottomSheet<String>(
       context: context,
       constraints: const BoxConstraints(maxWidth: 448),
@@ -295,7 +362,9 @@ class _AccountWiringViewState extends State<AccountWiringView> {
             _SheetAction(
               key: ValueKey('account-use-$id'),
               icon: Icons.push_pin_outlined,
-              label: tr('设为当前'),
+              label: useTarget == null
+                  ? tr('设为当前')
+                  : '${tr('设为当前并连接「')}$useTarget${tr('」')}',
               value: 'use',
               emphasized: true,
             ),
@@ -328,17 +397,7 @@ class _AccountWiringViewState extends State<AccountWiringView> {
     if (!mounted || action == null) return;
     switch (action) {
       case 'use':
-        await app.accountStore.setLastUsed(id);
-        if (switchTarget != null) {
-          try {
-            await app.activate(switchTarget);
-          } catch (_) {}
-        } else if (mounted) {
-          _showSnack(tr('已切换当前账号（该账号下暂无电脑）'));
-        }
-        if (!mounted) return;
-        await _reloadAccounts();
-        await _refreshOverview(force: true);
+        await _runSwitch(app, id);
       case 'devices':
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -357,6 +416,191 @@ class _AccountWiringViewState extends State<AccountWiringView> {
     }
   }
 
+  /// 「设为当前」全流程：切账号＋接电脑，再重读账号与设备清单（失败提示的
+  /// 「重试」也走这里）。
+  Future<void> _runSwitch(AppState app, String id) async {
+    // 失败提示条挂在根级 ScaffoldMessenger 上，页面退出后 4 秒内「重试」
+    // 仍可点——回到已销毁的 State 上必须什么都不做。
+    if (!mounted) return;
+    _switchWatch?.cancel();
+    await _switchCurrentAccount(app, id);
+    if (!mounted) return;
+    await _reloadAccounts();
+    if (!mounted) return;
+    await _refreshOverview(force: true);
+  }
+
+  /// 「设为当前」：切到该账号，并把它名下能用的电脑接上。接不上要说话——
+  /// 此前激活/改指的异常被整段吞掉，点了没有任何反应。
+  Future<void> _switchCurrentAccount(AppState app, String id) async {
+    if (!mounted) return;
+    // 下落以最新设备清单为准（缓存 20 秒）：电脑端换没换账号只有清单说了算。
+    final refreshed = await _refreshOverview(force: true);
+    if (!mounted) return;
+    final overview = _overview;
+    if (!refreshed ||
+        overview == null ||
+        overview.missingAccountIds.contains(id)) {
+      // 目标账号的清单没取到（刷新失败，或这一个账号拉取出错）：看不到
+      // 它名下的电脑不等于它名下没有电脑，落 `none` 会说「暂无电脑」；拿
+      // 上一次的旧概览下结论，则会按过期目标改绑档案然后一直等桌面。都
+      // 中止，不写任何指针。别的账号清单没取到不算——只影响那些账号的
+      // 电脑，一个令牌过期的副账号不该挡住所有账号的切换。
+      _showSwitchFailure(
+        app,
+        id,
+        message: tr('设备清单没取到，未切换账号'),
+      );
+      return;
+    }
+    final plan = planAccountSwitch(
+      accountId: id,
+      profiles: app.profiles,
+      phaseOf: app.statusOf,
+      overview: overview,
+      activeSid: app.activeProfile?.deviceSid,
+    );
+    switch (plan.kind) {
+      case WiringSwitchKind.none:
+        // 确实没有能接的电脑：不再单改当前账号指针——连线图的「当前账号」
+        // 与「扫码添加电脑」的默认账号都跟活跃电脑走，只写指针会让提示说
+        // 切了、界面纹丝不动（两套真值）。如实提示并引导，重试没有意义。
+        _showSnack(
+          _noComputerSwitchHint(app, id),
+          // 十来个字，2 秒读不完。
+          duration: const Duration(seconds: 3),
+        );
+      case WiringSwitchKind.choose:
+        // 同机器码多个在线连接，中继替用户挑不了——与首页横幅同路：去设备列表选。
+        if (!mounted) return;
+        _showSnack(tr('这台电脑有多个在线连接'));
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => DeviceListPage(accountId: id),
+          ),
+        );
+      case WiringSwitchKind.retarget:
+      case WiringSwitchKind.activate:
+        final sid = plan.profile?.deviceSid;
+        // 改指成功后档案换成新 sid（旧卡消失）：改指前就把新旧两个 sid 都
+        // 标上「连接中」，等待期里新卡也有即时态，而不是一段空白。
+        final newSid = plan.kind == WiringSwitchKind.retarget
+            ? plan.target?.deviceSid
+            : null;
+        final connecting = {?sid, ?newSid};
+        if (connecting.isNotEmpty) {
+          setState(() => _connectingSids.addAll(connecting));
+        }
+        var ok = false;
+        try {
+          if (plan.kind == WiringSwitchKind.retarget) {
+            ok = await app.reconnectComputerToTarget(
+              plan.profile!,
+              plan.target!,
+            );
+          } else {
+            await app.activate(plan.profile!);
+            ok = true;
+          }
+        } on Object catch (e) {
+          // 原始错误只进日志（类型不含设备标识）；给用户的是一句能照做的话。
+          debugPrint('[wiring] switch account failed: ${e.runtimeType}');
+        } finally {
+          if (mounted && connecting.isNotEmpty) {
+            setState(() => _connectingSids.removeAll(connecting));
+          }
+        }
+        if (!mounted) return;
+        if (ok) {
+          _showSnack(
+            // 电脑名不进提示：带上它 375 宽会掉一个孤字，而哪台在连、
+            // 连线图上那张卡自己会说明。
+            '${tr('已切换到「')}${_accountDisplayName(id)}${tr('」，正在连接…')}',
+            icon: Icons.check_circle_outline,
+          );
+          final watchSid = newSid ?? sid;
+          if (watchSid != null) _watchSwitchOnline(app, id, watchSid);
+        } else {
+          _showSwitchFailure(app, id);
+        }
+      case WiringSwitchKind.discover:
+        await _connectDiscovered(app, plan.discovered!);
+    }
+  }
+
+  /// `none` 档的如实说法，按名下电脑的实际去处分三种：
+  /// - 只有凭据失效的档案（卡上写着「凭据失效，需重扫」）→ 重扫；
+  /// - 能用的电脑都换到了别的账号下在线（电脑端换了号）→ 去电脑端切回。
+  ///   电脑明明在，只是不在这个账号下，说「请先添加」会让人再去扫一台；
+  /// - 其余 → 引导先添加一台。
+  String _noComputerSwitchHint(AppState app, String id) {
+    final owned = app.profiles
+        .whereType<AccountV2Profile>()
+        .where((p) => p.accountId == id)
+        .toList();
+    if (owned.isNotEmpty && owned.every((p) => p.invalid)) {
+      return tr('该账号下的电脑凭据已失效，请重新扫码');
+    }
+    final signedInAs = _accountsNowHolding(owned, id);
+    if (signedInAs != null) {
+      return '${tr('电脑端已登录「')}'
+          '${signedInAs.join(tr('」「'))}'
+          '${tr('」')}${tr('，切回后再设为当前')}';
+    }
+    return tr('该账号下暂无可连接的电脑，请先添加');
+  }
+
+  /// 名下能用的电脑此刻全在别的账号下在线时，返回那些账号的显示名（按档案
+  /// 顺序去重）。有一台不是这个去处、或清单里没写账号名，就不下这个结论
+  /// （返回 null）——清单只认刚刷新过的那份。
+  List<String>? _accountsNowHolding(List<AccountV2Profile> owned, String id) {
+    final names = <String>[];
+    for (final p in owned.where((p) => !p.invalid)) {
+      final target = _overview?.bySid[p.deviceSid];
+      final elsewhere = target != null &&
+          target.kind == DesktopTargetKind.movedToAccount &&
+          (target.accountId ?? '').isNotEmpty &&
+          target.accountId != id;
+      if (!elsewhere) return null;
+      final label = target.accountLabel ?? '';
+      if (label.isNotEmpty && !names.contains(label)) names.add(label);
+    }
+    return names.isEmpty ? null : names;
+  }
+
+  /// 「正在连接…」发出后盯一下 [sid] 有没有真的上线。真实激活/改指很少
+  /// 抛错（建栈之后才异步开始连），窗口内没上线要有下文：
+  /// - 已上线：什么都不说；
+  /// - 等电脑上线：切换本身已成，电脑开机后自动连接——如实告知，重试
+  ///   没有意义；
+  /// - 其余（还在连／出错／被接管／凭据失效）：补一条失败提示，可原地重试。
+  void _watchSwitchOnline(AppState app, String id, String sid) {
+    _switchWatch?.cancel();
+    _switchWatch = Timer(_switchWatchWindow, () {
+      if (!mounted) return;
+      DeviceProfile? profile;
+      for (final p in app.profiles) {
+        if (p.deviceSid == sid) {
+          profile = p;
+          break;
+        }
+      }
+      // 档案已经不在（期间被删除或又被改指）：这次切换无从谈起，不再多说。
+      if (profile == null) return;
+      final phase = app.statusOf(profile);
+      if (phase == LinkPhase.online) return;
+      if (phase == LinkPhase.waitingDesktop) {
+        _showSnack(
+          tr('已切换当前账号，电脑上线后会自动连接'),
+          icon: Icons.schedule,
+          duration: const Duration(seconds: 3),
+        );
+        return;
+      }
+      _showSwitchFailure(app, id);
+    });
+  }
+
   // ------------------------------------------------------------- 电脑操作
 
   Future<void> _onTapComputer(AppState app, WiringComputerNode node) async {
@@ -371,7 +615,7 @@ class _AccountWiringViewState extends State<AccountWiringView> {
       return;
     }
     if (!isPrimary && node.state == WireState.connected) {
-      // 后台保活/汇总在线：直接点击秒切为当前主控电脑，消除候选 07 死路。
+      // 后台保活/汇总在线：直接点击秒切为当前主控电脑，消除切换死路。
       await _activateComputer(app, profile, feedback: false);
       return;
     }
@@ -397,6 +641,7 @@ class _AccountWiringViewState extends State<AccountWiringView> {
     required bool feedback,
     String? feedbackPrefix,
   }) async {
+    _switchWatch?.cancel();
     final sid = profile.deviceSid;
     setState(() => _connectingSids.add(sid));
     if (feedback) {
@@ -418,6 +663,7 @@ class _AccountWiringViewState extends State<AccountWiringView> {
     AppState app,
     DeviceProfile profile,
   ) async {
+    _switchWatch?.cancel();
     final sid = profile.deviceSid;
     setState(() => _connectingSids.add(sid));
     _showSnack('${tr('正在重新连接「')}${profile.label}${tr('」…')}');
@@ -438,6 +684,7 @@ class _AccountWiringViewState extends State<AccountWiringView> {
     AppState app,
     DiscoveredDesktop discovered,
   ) async {
+    _switchWatch?.cancel();
     final sid = discovered.deviceSid;
     setState(() => _connectingSids.add(sid));
     _showSnack('${tr('正在连接「')}${discovered.displayName}${tr('」…')}');
@@ -1013,23 +1260,25 @@ class _Sheet extends StatelessWidget {
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  DefaultTextStyle.merge(
-                    style: TextStyle(
-                      fontSize: AppType.uiLg,
-                      fontWeight: FontWeight.w600,
-                      color: context.colors.foreground,
+        // 大字号／矮屏下五项动作可能超过弹层的高度上限——可滚动，不溢出。
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    DefaultTextStyle.merge(
+                      style: TextStyle(
+                        fontSize: AppType.uiLg,
+                        fontWeight: FontWeight.w600,
+                        color: context.colors.foreground,
+                      ),
+                      child: title,
                     ),
-                    child: title,
-                  ),
                   if (subtitle != null)
                     DefaultTextStyle.merge(
                       style: TextStyle(
@@ -1042,8 +1291,9 @@ class _Sheet extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 4),
-            for (final a in actions) a,
-          ],
+              for (final a in actions) a,
+            ],
+          ),
         ),
       ),
     );
@@ -1288,6 +1538,112 @@ class _IdentityLine extends StatelessWidget {
   }
 }
 
+/// 文本的实测宽度／是否放得下。样式合并与默认字号缩放同 material.Text
+/// 一致——量出来的结论才等于实际渲染。
+TextPainter _textPainter(
+  BuildContext context,
+  String text,
+  TextStyle style,
+  int maxLines,
+) => TextPainter(
+  text: TextSpan(text: text, style: DefaultTextStyle.of(context).style.merge(style)),
+  textDirection: Directionality.of(context),
+  textScaler: MediaQuery.textScalerOf(context),
+  maxLines: maxLines,
+);
+
+bool _textFits(
+  BuildContext context, {
+  required String text,
+  required TextStyle style,
+  required int maxLines,
+  required double maxWidth,
+}) {
+  final painter = _textPainter(context, text, style, maxLines)
+    ..layout(maxWidth: math.max(0.0, maxWidth));
+  final fits = !painter.didExceedMaxLines;
+  painter.dispose();
+  return fits;
+}
+
+double _textWidth(
+  BuildContext context, {
+  required String text,
+  required TextStyle style,
+}) {
+  final painter = _textPainter(context, text, style, 1)..layout();
+  final width = painter.width;
+  painter.dispose();
+  return width;
+}
+
+/// 电脑卡副行：「当前」标＋状态文案。两者同排放不下时**标让位**——整两行
+/// 留给状态。此前英文下换号警示被截成「Current Desktop signed …」，换到哪个
+/// 账号整段看不到。第一行仍全宽留给电脑名（标不上第一行）；
+/// 让位时读屏仍念出「当前」。
+class _StatusLine extends StatelessWidget {
+  const _StatusLine({
+    required this.tag,
+    required this.tagLabel,
+    required this.tagStyle,
+    required this.allowYield,
+    required this.text,
+    required this.style,
+    required this.deviceSid,
+  });
+
+  final Widget? tag;
+  final String tagLabel;
+  final TextStyle tagStyle;
+
+  /// 只有「当前」标会让位；「汇总中」胶囊照旧。
+  final bool allowYield;
+  final String text;
+  final TextStyle style;
+  final String deviceSid;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final yields =
+            allowYield &&
+            tag != null &&
+            !_textFits(
+              context,
+              text: text,
+              style: style,
+              maxLines: 2,
+              maxWidth:
+                  constraints.maxWidth -
+                  _textWidth(context, text: tagLabel, style: tagStyle) -
+                  4,
+            );
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (tag != null && !yields) ...[
+              Padding(padding: const EdgeInsets.only(top: 1), child: tag),
+              const SizedBox(width: 4),
+            ],
+            Flexible(
+              child: Text(
+                text,
+                key: ValueKey('computer-status-$deviceSid'),
+                translate: false,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                semanticsLabel: yields ? '$tagLabel $text' : null,
+                style: style,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 /// 右列已配对电脑卡：状态点＋电脑名＋（当前）＋状态文案＋右侧 ⋮ 按钮。
 /// 整卡可一键切换/连接/重连/处理；⋮ 或长按打开完整操作底栏。
 class _ComputerRow extends StatelessWidget {
@@ -1317,7 +1673,8 @@ class _ComputerRow extends StatelessWidget {
     );
     final liveSecondary = !isPrimary && isActive;
     final statusColor = switch (tone) {
-      WireTone.warning => colors.warning,
+      // 警示字落在淡底上（当前卡=品牌蓝淡底，其余=琥珀淡底）：用淡底专用档。
+      WireTone.warning => colors.warningOnTint,
       WireTone.danger => colors.destructive,
       WireTone.active => (isPrimary && isActive)
           ? colors.brandAccentBright
@@ -1345,15 +1702,13 @@ class _ComputerRow extends StatelessWidget {
         color: colors.foreground,
       ),
     );
+    final tagStyle = TextStyle(
+      fontSize: AppType.uiXs,
+      fontWeight: FontWeight.w600,
+      color: colors.brandAccentBright,
+    );
     final current = isPrimary
-        ? Text(
-            '当前',
-            style: TextStyle(
-              fontSize: AppType.uiXs,
-              fontWeight: FontWeight.w600,
-              color: colors.brandAccentBright,
-            ),
-          )
+        ? Text('当前', style: tagStyle)
         : (liveSecondary
               ? Container(
                   padding: const EdgeInsets.symmetric(
@@ -1374,13 +1729,18 @@ class _ComputerRow extends StatelessWidget {
                   ),
                 )
               : null);
-    final status = Text(
-      statusText,
-      key: ValueKey('computer-status-${node.deviceSid}'),
-      translate: false,
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(fontSize: AppType.uiSm, color: statusColor, height: 1.25),
+    final status = _StatusLine(
+      tag: current,
+      tagLabel: tr('当前'),
+      tagStyle: tagStyle,
+      allowYield: isPrimary,
+      text: statusText,
+      style: TextStyle(
+        fontSize: AppType.uiSm,
+        color: statusColor,
+        height: 1.25,
+      ),
+      deviceSid: node.deviceSid,
     );
     return Material(
       color: isPrimary
@@ -1427,19 +1787,7 @@ class _ComputerRow extends StatelessWidget {
                         children: [
                           name,
                           const SizedBox(height: 2),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (current != null) ...[
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 1),
-                                  child: current,
-                                ),
-                                const SizedBox(width: 4),
-                              ],
-                              Flexible(child: status),
-                            ],
-                          ),
+                          status,
                         ],
                       ),
                     ),

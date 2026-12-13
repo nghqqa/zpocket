@@ -22,6 +22,20 @@ String _reqId(String prefix) => generateRequestId(prefix);
 /// 的人话 degrade 文案——恢复走慢档（见 CompanionClient.slowRecoveryDelay）。
 const String terminalOwnerDegradedMessage = '该电脑已在另一台设备上打开';
 
+/// 桌面 `workspace-bridge-open` 的确定性拒绝标记：请求不带 project/task
+/// 意图时，桌面只在当前窗口的「可用工作区」里按 workspaceKey 找（官方
+/// webRemoteControlManager.ts buildWorkspaceBridge），找不到即回这条错。
+/// 桌面 4.1.2 起标签页开着但不是当前激活页时同样被拒（电脑端日志实证）——
+/// 重发同一条请求不会变好，只能
+/// 改带意图打开，或等桌面窗口点开该工作区。
+const String workspaceNotInDesktopWindowMarker = '目标工作区不在当前桌面窗口中';
+
+/// 上述拒绝在桥恢复期/工作区打开失败时给用户看的人话文案（恢复降慢档）。
+const String workspaceGoneDegradedMessage = '电脑端窗口里没有打开这个工作区：请在电脑上点开它，或切换到其他工作区';
+
+bool isWorkspaceNotInDesktopWindowError(Object e) =>
+    '$e'.contains(workspaceNotInDesktopWindowMarker);
+
 /// 桌面 `app-error`（官方 payloadRequester.ts:115-124 / validation.ts:
 /// 493-499）：带 requestId 的请求级立即失败信号——不等 30s 超时才报错。
 class RemoteAppError implements Exception {
@@ -59,6 +73,13 @@ class CompanionClient {
   /// 不做快重试循环（官方：接管方未退出前重开注定被拒，快循环只是
   /// 无线电流量/桌面端负载）。
   final Duration slowRecoveryDelay;
+
+  /// 桥按工作区路径重开、被桌面以「目标工作区不在当前桌面窗口中」拒绝时
+  /// 的升级解析器（ComputerStack 注入）：按键返回可用的打开意图
+  /// `{'project': {projectId, hostId?}}`，null=无可用意图（如默认对话
+  /// 工作区）。命中后本次及后续重开都带该意图——桌面现场导航到该工作区。
+  Future<Map<String, dynamic>?> Function(String workspaceKey)?
+  workspaceIntentResolver;
 
   final _pendingMatchers = <String, bool Function(Map<String, dynamic>)>{};
   final _pendingCompleters = <String, Completer<Map<String, dynamic>>>{};
@@ -154,31 +175,61 @@ class CompanionClient {
   bool debugSlowRecovery(BridgeSession session) =>
       _slowRecoveryBridges.contains(session);
 
+  /// 按路径重开被桌面以「目标工作区不在当前桌面窗口中」拒绝的桥——与
+  /// 终端接管同走 [slowRecoveryDelay] 慢档（确定性拒绝，快循环只是白耗电
+  /// 与桌面端负载），degraded 保持 [workspaceGoneDegradedMessage]。桌面窗口
+  /// 点开该工作区后，下一次慢档即自愈。
+  final Set<BridgeSession> _workspaceGoneBridges = {};
+
+  /// 升级解析器给出的意图，按会话记忆：本次及后续重开都带上（见
+  /// [workspaceIntentResolver]）。会话释放时清退。
+  final Map<BridgeSession, Map<String, dynamic>> _escalatedIntents = {};
+
+  /// 测试缝：该桥是否处于「工作区不在桌面窗口」慢档。
+  @visibleForTesting
+  bool debugWorkspaceGoneRecovery(BridgeSession session) =>
+      _workspaceGoneBridges.contains(session);
+
   /// Retries bridge recovery until it succeeds, so a degraded bridge never
   /// strands commands ("can't send after reconnect"). A relay re-drop during
   /// the retries just prolongs the loop.
   ///
   /// [CompanionClient._slowRecoveryBridges]（terminal-owner-ended/source-
-  /// session-replaced）下改固定慢档：接管方未退出前重开注定被拒，快重试
-  /// 循环只是白耗电与桌面端负载；其余 reason 维持 3s×15→30s 快档。
+  /// session-replaced/目标工作区不在当前桌面窗口）下改固定慢档：接管方未
+  /// 退出前重开注定被拒，快重试循环只是白耗电与桌面端负载；其余 reason
+  /// 维持 3s×15→30s 快档。
   Future<void> _recoverBridgeWithRetry(BridgeSession session) async {
     try {
       var attempt = 0;
+      var announcedSlow = false;
       while (true) {
         attempt++;
-        final slow = _slowRecoveryBridges.contains(session);
-        if (await _recoverBridgeOnce(session, slowOwner: slow)) {
+        if (await _recoverBridgeOnce(
+          session,
+          slowOwner: _slowRecoveryBridges.contains(session),
+        )) {
           _slowRecoveryBridges.remove(session);
+          _workspaceGoneBridges.remove(session);
           return;
         }
         if (session._disposed) {
           _slowRecoveryBridges.remove(session);
+          _workspaceGoneBridges.remove(session);
           return;
         }
+        // 慢档判定放在尝试之后：本轮重开若被桌面以「目标工作区不在
+        // 当前桌面窗口中」拒绝，下一轮就直接进慢档，不再空转一次快档。
+        final slow = _slowRecoveryBridges.contains(session);
         if (slow) {
-          if (attempt == 1) {
-            _log('[bridge] terminal owner taken over, slow '
-                '${slowRecoveryDelay.inSeconds}s recovery cadence');
+          if (!announcedSlow) {
+            announcedSlow = true;
+            _log(
+              _workspaceGoneBridges.contains(session)
+                  ? '[bridge] workspace not in desktop window, slow '
+                        '${slowRecoveryDelay.inSeconds}s recovery cadence'
+                  : '[bridge] terminal owner taken over, slow '
+                        '${slowRecoveryDelay.inSeconds}s recovery cadence',
+            );
           }
           await Future.delayed(slowRecoveryDelay);
         } else if (attempt < 15) {
@@ -254,18 +305,27 @@ class CompanionClient {
     // full reopen: new workspace-bridge-open, swap the transport stack
     // into the SAME BridgeSession so open pages keep working.
     try {
-      await _reopenBridge(session, workspaceKey);
+      await _reopenBridgeWithEscalation(session, workspaceKey);
       if (session._disposed) return true;
       session.degraded.value = null;
       _slowRecoveryBridges.remove(session);
+      _workspaceGoneBridges.remove(session);
       session.recovered.value += 1;
       return true;
     } catch (e) {
       _log('[bridge] reopen failed: $e');
       if (session._disposed) return true;
+      // 按路径重开被桌面以「目标工作区不在当前桌面窗口中」拒绝且无从
+      // 升级：确定性拒绝，转慢档保底（见 [_workspaceGoneBridges]）。
+      if (isWorkspaceNotInDesktopWindowError(e)) {
+        _workspaceGoneBridges.add(session);
+        _slowRecoveryBridges.add(session);
+      }
       // 慢档恢复保持人话文案（内部状态串会盖掉"已在另一台设备打开"，
       // waitHealthy 只判非空，展示面需要稳定原因）。
-      session.degraded.value = slowOwner
+      session.degraded.value = _workspaceGoneBridges.contains(session)
+          ? workspaceGoneDegradedMessage
+          : slowOwner
           ? terminalOwnerDegradedMessage
           : 'reopen-failed: $e';
       return false;
@@ -458,6 +518,7 @@ class CompanionClient {
           _slowRecoveryBridges.add(session);
         } else {
           _slowRecoveryBridges.remove(session);
+          _workspaceGoneBridges.remove(session);
         }
         session.degraded.value = terminalOwner
             ? terminalOwnerDegradedMessage
@@ -535,6 +596,8 @@ class CompanionClient {
       onDispose: (s) {
         _activeBridges.remove(s);
         _slowRecoveryBridges.remove(s);
+        _workspaceGoneBridges.remove(s);
+        _escalatedIntents.remove(s);
         final id = s.bridge['bridgeSessionId'];
         _frameRouters.remove(id);
         // 销桥时同步清退该 id 的待定帧缓冲。
@@ -604,6 +667,47 @@ class CompanionClient {
     }
   }
 
+  /// 重开桥；按路径重开被桌面以「目标工作区不在当前桌面窗口中」拒绝、
+  /// 且解析器给出可用意图时，立即带意图再开一次。其余失败原样抛出。
+  Future<void> _reopenBridgeWithEscalation(
+    BridgeSession session,
+    String workspaceKey,
+  ) async {
+    try {
+      await _reopenBridge(session, workspaceKey);
+    } on Object catch (e) {
+      final intent = await _escalationIntentFor(session, workspaceKey, e);
+      if (intent == null) rethrow;
+      if (session._disposed) rethrow;
+      _escalatedIntents[session] = intent;
+      _log('[bridge] reopen rejected (workspace not in desktop window), '
+          'escalating with intent: $workspaceKey');
+      await _reopenBridge(session, workspaceKey);
+    }
+  }
+
+  /// 确定性拒绝且本会话尚无任何意图时才升级：已带 project/task 意图仍被
+  /// 拒说明意图本身不对（项目已删等），再解析没有意义。
+  Future<Map<String, dynamic>?> _escalationIntentFor(
+    BridgeSession session,
+    String workspaceKey,
+    Object e,
+  ) async {
+    if (!isWorkspaceNotInDesktopWindowError(e)) return null;
+    if (session.projectIntent != null || session.taskIntent != null) return null;
+    if (_escalatedIntents.containsKey(session)) return null;
+    if (session._disposed) return null;
+    final resolver = workspaceIntentResolver;
+    if (resolver == null) return null;
+    try {
+      final intent = await resolver(workspaceKey);
+      return intent == null || intent.isEmpty ? null : intent;
+    } catch (err) {
+      _log('[bridge] intent resolver failed (contained): $err');
+      return null;
+    }
+  }
+
   /// Reopens a degraded/dead bridge: new `workspace-bridge-open` (fresh
   /// bridgeSessionId, bumped generation, carries recoveryId), then swaps
   /// the stack into the existing [BridgeSession].
@@ -629,6 +733,8 @@ class CompanionClient {
         if (session.projectIntent != null)
           'project': session.projectIntent,
         if (session.taskIntent != null) ...session.taskIntent!,
+        // 按路径重开被拒后解析出的意图（见 [_reopenBridgeWithEscalation]）。
+        ...?_escalatedIntents[session],
       },
       (p) =>
           (p['zcode_type'] == 'workspace-bridge-ready' ||

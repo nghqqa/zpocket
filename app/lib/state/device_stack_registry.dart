@@ -526,11 +526,13 @@ class DeviceStackRegistry {
     final labels = {for (final a in accounts) a.id: a.displayName};
     final lists = <AccountDeviceList>[];
     var complete = true;
+    final missing = <String>{};
     for (final a in accounts) {
       try {
         lists.add((accountId: a.id, devices: await _fetchDeviceList(a.id)));
       } on Object catch (e) {
         complete = false;
+        missing.add(a.id);
         _onLog('[overview] ${a.displayName} 设备清单拉取失败（contained）: $e');
       }
     }
@@ -552,6 +554,7 @@ class DeviceStackRegistry {
     final overview = DesktopOverview(
       bySid: bySid,
       discoveredOnline: discovered,
+      missingAccountIds: missing,
       complete: complete,
       at: DateTime.now(),
     );

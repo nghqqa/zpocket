@@ -521,7 +521,7 @@ void main() {
     await h.catalog.detach();
   });
 
-  test('F2：pause→resume 竞态不双订阅（在飞单槽合并，重复落地废弃）', () async {
+  test('pause→resume 竞态不双订阅（在飞单槽合并，重复落地废弃）', () async {
     final gated = _GatedTasksConv();
     final h = _Harness(conversationTransport: gated);
     final pending = h.catalog.subscribeTasksIndex();

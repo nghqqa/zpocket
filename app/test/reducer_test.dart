@@ -242,7 +242,7 @@ void main() {
     expect(s.rows[0]['text'], 'new-epoch', reason: '换代快照须整体替换');
   });
 
-  test('state.updated 在快照前到达：patch 缓冲、快照落地后合并', () {
+  test('state.updated 在快照前到达且不早于快照：补丁缓冲，快照落地后合并', () {
     final s = state();
     s.applyFrame(
       deltaFrame(
@@ -260,8 +260,47 @@ void main() {
       onGap: () => fail('首帧前 patch 走缓冲不应 gap'),
     );
     expect(s.ready, false);
-    s.applyFrame(snapshotFrame(toSeq: 5), onGap: () => fail('不应 gap'));
+    // 快照序号不晚于补丁（如旧基底）：补丁比快照新，不得丢。
+    s.applyFrame(snapshotFrame(toSeq: 1), onGap: () => fail('不应 gap'));
     expect(s.phase, 'running', reason: '缓冲的 patch 应合并进快照');
+  });
+
+  test('state.updated 早于随后落地的快照：不叠加，快照此后改掉的字段不翻回旧值', () {
+    final s = state();
+    s.applyFrame(
+      deltaFrame(
+        fromSeq: 0,
+        toSeq: 1,
+        deltas: [
+          {
+            'op': 'state.updated',
+            'patch': {
+              'control': {'phase': 'running'},
+            },
+          },
+        ],
+      ),
+      onGap: () => fail('首帧前 patch 走缓冲不应 gap'),
+    );
+    expect(s.ready, false);
+    // 快照（toSeq=5）已含第 1 号事件及其后的变化：控制态以快照为准。
+    s.applyFrame(
+      snapshotFrame(
+        toSeq: 5,
+        snap: {
+          'logEpoch': 'e1',
+          'revision': 5,
+          'rows': {'window': [], 'totalCount': 0, 'firstRowId': null},
+          'control': {'phase': 'idle'},
+        },
+      ),
+      onGap: () => fail('不应 gap'),
+    );
+    expect(
+      s.phase,
+      'idle',
+      reason: '更早的补丁叠到更新的快照上=把此后被改掉的字段翻回旧值',
+    );
   });
 
   test('prependOlderRows：按 rowId 去重且不重排已有行', () {

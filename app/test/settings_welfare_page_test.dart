@@ -157,6 +157,7 @@ AppState _makeTestApp({
     notifyService: notifyService,
     welfareNotifyStore: welfareStore,
   )..loaded = true;
+  app.uiPrefs.setWelfareEnabled(true);
   app.notifyService = notifyService;
   app.welfareNotifyStore = welfareStore;
   app.welfareCenter = WelfareCenterController(

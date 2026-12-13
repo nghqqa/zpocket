@@ -12,7 +12,7 @@ import 'package:zpocket/transport/marketing_client.dart';
 import 'package:zpocket/ui/marketing_captcha_page.dart';
 import 'package:zpocket/ui/marketing_claim_card.dart';
 
-/// 领取卡 widget 旅程（marketing-claim-1）：文字卡形态、popup 文案透出、
+/// 领取卡 widget 旅程（早前批次）：文字卡形态、popup 文案透出、
 /// 领取成功/终态 snackbar、busy 态、错误行三档、无卡零渲染、关闭钮。
 /// 控制器真状态机（含 HTTP 全链路）由 marketing_controller_test 覆盖；
 /// 本文件用假控制器钉 UI 契约。
@@ -190,6 +190,7 @@ void main() {
 
   testWidgets('无卡零渲染', (tester) async {
     final app = AppState()..loaded = true;
+    app.uiPrefs.setWelfareEnabled(true);
     app.marketing = _FakeMarketingController(null);
     await tester.pumpWidget(
       AppStateScope(
@@ -251,10 +252,11 @@ void main() {
     expect(find.byIcon(Icons.close), findsOneWidget, reason: '关闭钮不被挤压');
   });
 
-  // ---------------- review-1 回归（审查②/③高-1/③中-10/终态兜底）。
+  // ---------------- 早前批次 回归（审查发现/终态兜底）。
 
-  testWidgets('空卡也订阅：拉取完成置卡后无需 AppState 通知即出现（②H3）', (tester) async {
+  testWidgets('空卡也订阅：拉取完成置卡后无需 AppState 通知即出现', (tester) async {
     final app = AppState()..loaded = true;
+    app.uiPrefs.setWelfareEnabled(true);
     final ctl = _FakeMarketingController(null);
     app.marketing = ctl;
     await tester.pumpWidget(
@@ -292,6 +294,7 @@ void main() {
       ),
     );
     final app = AppState()..loaded = true;
+    app.uiPrefs.setWelfareEnabled(true);
     app.marketing = ctl;
     // 232dp=宽屏左栏最小档；textScale 1.3=design_guard 同款假设。
     await tester.pumpWidget(
@@ -357,7 +360,7 @@ void main() {
     expect(find.text('请在电脑端打开 ZCode，点击左下角卡片领取'), findsNothing);
   });
 
-  // ---------------- collapse-1：收起/展开（用户拍板「晚点领」）。
+  // ---------------- 早前批次：收起/展开（用户拍板「晚点领」）。
 
   testWidgets('收起→薄栏；点薄栏展开复原', (tester) async {
     final ctl = _FakeMarketingController(_seed());
@@ -406,7 +409,7 @@ void main() {
     expect(find.text('Reward waiting to be claimed'), findsOneWidget);
   });
 
-  testWidgets('图片态收起→展开：字节保留不重下（审查③L3 不变量）', (tester) async {
+  testWidgets('图片态收起→展开：字节保留不重下（审查发现 不变量）', (tester) async {
     final png = await _tinyPng(tester);
     final ctl = _FakeMarketingController(_seed());
     await _pumpCard(tester, ctl, debugImageBytes: png);
@@ -421,7 +424,7 @@ void main() {
     expect(find.byType(Image), findsOneWidget, reason: '展开后内存字节直出');
   });
 
-  testWidgets('收起条错误指示：errorKind 非空时行首换 warning 图标（审查③M4）', (tester) async {
+  testWidgets('收起条错误指示：errorKind 非空时行首换 warning 图标（审查发现）', (tester) async {
     final ctl = _FakeMarketingController(_seed());
     ctl.errorKind = MarketingClaimError.uncertain;
     await _pumpCard(tester, ctl);
@@ -445,6 +448,7 @@ void main() {
     addTearDown(() => FlutterError.onError = original);
     final ctl = _FakeMarketingController(_seed());
     final app = AppState()..loaded = true;
+    app.uiPrefs.setWelfareEnabled(true);
     app.marketing = ctl;
     await tester.pumpWidget(
       MediaQuery(
@@ -478,7 +482,7 @@ void main() {
     );
   });
 
-  testWidgets('232dp 两行档：领取按钮独占行 ≥170dp+文案不裁（审查①H1）', (tester) async {
+  testWidgets('232dp 两行档：领取按钮独占行 ≥170dp+文案不裁（审查发现）', (tester) async {
     final overflowErrors = <FlutterErrorDetails>[];
     final original = FlutterError.onError;
     FlutterError.onError = overflowErrors.add;
@@ -493,6 +497,7 @@ void main() {
       ),
     );
     final app = AppState()..loaded = true;
+    app.uiPrefs.setWelfareEnabled(true);
     app.marketing = ctl;
     await tester.pumpWidget(
       MediaQuery(
@@ -522,9 +527,10 @@ void main() {
     expect(layoutErrors, isEmpty, reason: '布局异常: ${layoutErrors.join(' | ')}');
   });
 
-  testWidgets('窄档收起条：短文案「待领取福利」+隐藏礼物图标（审查①M1）', (tester) async {
+  testWidgets('窄档收起条：短文案「待领取福利」+隐藏礼物图标（审查发现）', (tester) async {
     final ctl = _FakeMarketingController(_seed());
     final app = AppState()..loaded = true;
+    app.uiPrefs.setWelfareEnabled(true);
     app.marketing = ctl;
     await tester.pumpWidget(
       MediaQuery(
@@ -553,7 +559,7 @@ void main() {
     );
   });
 
-  testWidgets('收起条无障碍：Semantics(button)+标签/提示（审查①M3）', (tester) async {
+  testWidgets('收起条无障碍：Semantics(button)+标签/提示（审查发现）', (tester) async {
     final ctl = _FakeMarketingController(_seed());
     await _pumpCard(tester, ctl);
     await tester.tap(find.byKey(const ValueKey('marketing-claim-collapse')));
@@ -565,7 +571,7 @@ void main() {
     );
   });
 
-  testWidgets('dismiss 后撤销 SnackBar 可恢复（审查①M2 端到端）', (tester) async {
+  testWidgets('dismiss 后撤销 SnackBar 可恢复（审查发现 端到端）', (tester) async {
     final ctl = _FakeMarketingController(_seed());
     await _pumpCard(tester, ctl);
     await tester.tap(find.byKey(const ValueKey('marketing-claim-collapse')));
@@ -621,6 +627,7 @@ Future<void> _pumpCard(
   Uint8List? debugImageBytes,
 }) async {
   final app = AppState()..loaded = true;
+    app.uiPrefs.setWelfareEnabled(true);
   app.marketing = ctl;
   await tester.pumpWidget(
     AppStateScope(

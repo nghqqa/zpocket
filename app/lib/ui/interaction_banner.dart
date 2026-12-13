@@ -5,6 +5,8 @@ import '../core/localized_text.dart';
 
 import '../core/theme.dart';
 import '../core/payload_guard.dart';
+import '../core/conversation_status_projection.dart';
+import 'conversation_status_capsules.dart';
 import 'workspace_hook_review_page.dart';
 import '../state/app_state_scope.dart';
 import '../transport/conversation.dart';
@@ -866,47 +868,17 @@ class _InteractionCardState extends State<_InteractionCard> {
                     ),
                   ),
                 ),
-              // Plan 变体：内嵌计划条目（✓已完成 ○待办 · 进行中高亮）
+              // Plan 变体：与状态胶囊详情共用同一计划条目组件。
               if (isPlanApproval) ...[
                 const SizedBox(height: 8),
-                ...[
-                  for (final item in planItems.whereType<Map>().take(12))
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(
-                            switch ('${item['status']}') {
-                              'completed' => Icons.check_circle,
-                              'inProgress' => Icons.play_circle,
-                              _ => Icons.radio_button_unchecked,
-                            },
-                            size: 15,
-                            color: switch ('${item['status']}') {
-                              'completed' => context.colors.success,
-                              'inProgress' => context.colors.running,
-                              _ => context.colors.foregroundSubtlest,
-                            },
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              '${item['content']}',
-                              translate: false,
-                              style: TextStyle(
-                                fontSize: AppType.uiCaption,
-                                height: 1.4,
-                                color: '${item['status']}' == 'completed'
-                                    ? context.colors.foregroundSubtlest
-                                    : context.colors.foreground,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
+                PlanItemsList(
+                  items:
+                      (buildTodoStatusProjection(widget.plan)?.items ??
+                              const <TodoItemProjection>[])
+                          .take(12)
+                          .toList(),
+                  shrinkWrap: true,
+                ),
               ],
               // AskUserQuestion：一次一题（2026-10-26 用户拍板，官方
               // ElicitationDialog questionIndex 对位——单选选中即进下一题/

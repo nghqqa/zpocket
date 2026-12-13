@@ -54,6 +54,18 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
   /// pending 期间禁用防双发；ACK accepted 后乐观移除该行（投影随后
   /// 收敛；刷新若仍在则自然回显，不撒谎）。
   final _stopping = <String>{};
+  int? _observedSubagentsRev;
+  bool _reloading = false;
+  bool _reloadQueued = false;
+
+  /// 后台刷新失败：已加载列表保留（含已翻出的条目），顶部只出一条紧凑
+  /// 提示——不退化成整页错误态把用户正看的列表冲掉。
+  bool _refreshFailed = false;
+
+  /// 列表整体换代号：首页与已加载列表无交集时整体替换并递增；在途的
+  /// 「加载更多」回包若属于旧代直接丢弃——否则旧页条目会拼到新首页后面，
+  /// 旧游标还会盖掉新首页的翻页入口。
+  int _listGen = 0;
 
   @override
   void initState() {
@@ -64,7 +76,41 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
     });
   }
 
+  void _syncSubagentsRevision(Map<String, dynamic>? snapshot) {
+    final sub = snapshot?['subagents'];
+    final rev = sub is Map && sub['revision'] is num
+        ? (sub['revision'] as num).toInt()
+        : null;
+    if (rev == null) return;
+    if (_observedSubagentsRev == null) {
+      _observedSubagentsRev = rev;
+      return;
+    }
+    if (rev != _observedSubagentsRev) {
+      _observedSubagentsRev = rev;
+      if (_reloading) {
+        // 拉取在途（含首载）：在途回包可能早于本次变更，结束后补拉一次
+        // ——否则首载带回的旧列表会一直挂到下一次变更。
+        _reloadQueued = true;
+      } else if (_running != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_load());
+        });
+      }
+    }
+  }
+
+  static String _itemId(Map<String, dynamic> item) =>
+      '${item['childSessionId'] ?? ''}';
+
   Future<void> _load() async {
+    if (_reloading) {
+      _reloadQueued = true;
+      return;
+    }
+    _reloading = true;
+    // 列表已加载过=后台刷新（保住已翻出的条目）；否则首载/重试=整体替换。
+    final isRefresh = _running != null;
     try {
       final res = await AppStateScope.of(context)
           .sessionSubagents(widget.sessionId) ??
@@ -76,24 +122,67 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
             if (r is Map) r.cast<String, dynamic>(),
         ];
         final ended = res['ended'];
-        _ended = ended is Map
+        final firstPage = ended is Map
             ? [
                 for (final e in (ended['items'] as List?) ?? const [])
                   if (e is Map) e.cast<String, dynamic>(),
               ]
-            : [];
-        _endedTotal = ended is Map ? (ended['total'] as num?)?.toInt() ?? 0 : 0;
-        _nextCursor = ended is Map ? ended['nextCursor'] as String? : null;
+            : <Map<String, dynamic>>[];
+        _endedTotal = ended is Map
+            ? (ended['total'] as num?)?.toInt() ?? 0
+            : 0;
+        final firstPageIds = <String>{
+          for (final e in firstPage)
+            if (_itemId(e).isNotEmpty) _itemId(e),
+        };
+        final oldIds = <String>{
+          for (final e in _ended)
+            if (_itemId(e).isNotEmpty) _itemId(e),
+        };
+        // 首页与已加载列表有交集=中间没有漏条：首页（含新结束条目）在前，
+        // 旧列表里不在首页的条目按原顺序续后，翻页游标保持不变。无交集
+        // （新结束条目多到挤满一页/列表整体换了一批）无法证明连续，整体
+        // 换成首页并采用首页游标，由用户按需再翻页。
+        final merge = isRefresh &&
+            firstPageIds.isNotEmpty &&
+            firstPageIds.any(oldIds.contains);
+        if (merge) {
+          _ended = [
+            ...firstPage,
+            for (final e in _ended)
+              if (!firstPageIds.contains(_itemId(e))) e,
+          ];
+        } else {
+          _ended = firstPage;
+          _nextCursor = ended is Map
+              ? ended['nextCursor'] as String?
+              : null;
+          _listGen++;
+        }
         _error = null;
         _moreError = null;
+        _refreshFailed = false;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (!mounted) return;
+      // 后台刷新失败：已加载列表原样保留，只出紧凑提示。
+      if (isRefresh) {
+        setState(() => _refreshFailed = true);
+      } else {
+        setState(() => _error = '$e');
+      }
+    } finally {
+      _reloading = false;
+      if (_reloadQueued && mounted) {
+        _reloadQueued = false;
+        unawaited(_load());
+      }
     }
   }
 
   Future<void> _loadMore() async {
     if (_loadingMore || _nextCursor == null) return;
+    final gen = _listGen;
     setState(() {
       _loadingMore = true;
       _moreError = null;
@@ -104,7 +193,8 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
             endedCursor: _nextCursor,
           ) ??
           (throw StateError('未连接电脑'));
-      if (!mounted) return;
+      // 拉取期间列表整体换过代：这一页属于换下来的列表，丢弃。
+      if (!mounted || gen != _listGen) return;
       setState(() {
         final ended = res['ended'];
         if (ended is Map) {
@@ -148,12 +238,10 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
     );
   }
 
-  /// ② 逐条停止子代理（官方 stopSubagent 命令）。stopControl 唯一来源=
-  /// 快照 subagents.running 投影（早前批次 ：legacy RPC running 行无此
-  /// 字段），按 childSessionId 联接；live runtime 才写入（冷恢复/已结束
-  /// 行不带=不可停，UI 不出钮）。业务失败（not_running/not_found）按官方
-  /// 词表人话提示+本地移除该行（列表陈旧的自愈），不当成功。
-  Map<String, dynamic>? _stopControlOf(Map<String, dynamic> item) {
+  /// 按 childSessionId 联接快照 `subagents.running` 投影——官方 4.1.2 中
+  /// `stopControl` 与 `parked` 均只存在于会话快照投影，legacy `session/subagents`
+  /// RPC 的 running 行是 strict schema 不下发这两个字段。
+  Map<String, dynamic>? _projectionRunningOf(Map<String, dynamic> item) {
     final running =
         AppStateScope.of(context)
             .conversationStates[widget.sessionId]
@@ -163,11 +251,20 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
     if (child.isEmpty) return null;
     for (final r in running) {
       if ('${r['childSessionId'] ?? ''}' == child) {
-        final c = r['stopControl'];
-        return c is Map ? c.cast<String, dynamic>() : null;
+        return r;
       }
     }
     return null;
+  }
+
+  /// ② 逐条停止子代理（官方 stopSubagent 命令）。stopControl 唯一来源=
+  /// 快照 subagents.running 投影（legacy RPC 的 running 行不带此
+  /// 字段），按 childSessionId 联接；live runtime 才写入（冷恢复/已结束
+  /// 行不带=不可停，UI 不出钮）。业务失败（not_running/not_found）按官方
+  /// 词表人话提示+本地移除该行（列表陈旧的自愈），不当成功。
+  Map<String, dynamic>? _stopControlOf(Map<String, dynamic> item) {
+    final c = _projectionRunningOf(item)?['stopControl'];
+    return c is Map ? c.cast<String, dynamic>() : null;
   }
 
   Future<void> _stopRunning(
@@ -240,6 +337,21 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final convState =
+        AppStateScope.of(context).conversationStates[widget.sessionId];
+    if (convState != null) {
+      return ListenableBuilder(
+        listenable: convState,
+        builder: (ctx, _) {
+          _syncSubagentsRevision(convState.snapshot);
+          return _buildSheet(ctx);
+        },
+      );
+    }
+    return _buildSheet(context);
+  }
+
+  Widget _buildSheet(BuildContext context) {
     final running = _running;
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -262,6 +374,48 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
               ),
             ),
           ),
+          // 后台刷新失败提示放在列表分支之外：空列表态同样要能看到（否则
+          // 用户以为真的没有子智能体），并给手动重试入口——不必等下一次
+          // 变更或关窗重开。
+          if (_refreshFailed)
+            Padding(
+              key: const ValueKey('subagent-list-refresh-failed'),
+              padding: const EdgeInsets.fromLTRB(16, 2, 8, 0),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.sync_problem_outlined,
+                    size: 14,
+                    color: context.colors.foregroundSubtle,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '刷新失败，显示的是之前加载的结果',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        color: context.colors.foregroundSubtle,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('subagent-list-refresh-retry'),
+                    onPressed: _reloading
+                        ? null
+                        : () {
+                            unawaited(_load());
+                            setState(() {});
+                          },
+                    child: const Text(
+                      '重试',
+                      style: TextStyle(fontSize: AppType.uiCaption),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (_error != null)
             SizedBox(
               height: 220,
@@ -470,12 +624,25 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
         : null;
     final stopping = stoppingKey != null && _stopping.contains(stoppingKey);
     final status = '${item['status'] ?? ''}';
-    final failed = status == 'failed' || status == 'lost';
+    // （4.1.2 subagentRunningSchema.parked）：官方仅快照 subagents.running
+    // 投影携带 parked（session/subagents RPC 不下发）；按 childSessionId 联接
+    // 投影优先取最新 status 与 parked，并仅在 running && effectiveStatus == 'running'
+    // && parked == true 时展示官方停驻态，停止按钮门控不受影响（与 ConversationRegistry 退后台无关）。
+    final proj = running ? _projectionRunningOf(item) : null;
+    final projStatus = proj != null ? '${proj['status'] ?? ''}'.trim() : '';
+    final effectiveStatus = projStatus.isNotEmpty ? projStatus : status;
+    final failed = effectiveStatus == 'failed' || effectiveStatus == 'lost';
+    final parked =
+        running &&
+        effectiveStatus == 'running' &&
+        (proj != null ? proj['parked'] == true : item['parked'] == true);
     final titleColor = failed
         ? context.colors.destructive
+        : parked
+        ? context.colors.foregroundSubtle
         : running
-            ? context.colors.running
-            : context.colors.foreground;
+        ? context.colors.running
+        : context.colors.foreground;
     // 2026-11-05 反馈①：类型徽标（协议 subagentType 字段本就随行返回，
     // 此前 UI 未消费）——标题旁小 chip 给出 general-purpose / Explore
     // 等类型身份。
@@ -483,67 +650,137 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
     // 英文界面防泄漏：状态后缀先 tr 再拼（整串动态串不吃词典）。
     final statusSuffix = failed
         ? ' · ${tr('失败')}'
-        : status == 'cancelled'
+        : effectiveStatus == 'cancelled'
             ? ' · ${tr('已取消')}'
             : '';
+    final summary = '${item['summary'] ?? ''}'.trim();
+    final hasMeta = parked || type.isNotEmpty || summary.isNotEmpty;
     return ListTile(
       key: ValueKey('subagent-${item['childSessionId'] ?? ''}'),
       dense: true,
+      contentPadding: const EdgeInsets.only(left: 16, right: 8),
       leading: Icon(
         Icons.smart_toy_outlined,
         size: 18,
         color: failed ? context.colors.destructive : titleColor,
       ),
-      title: Row(
-        children: [
-          Flexible(
-            child: Text(
-              '${item['title'] ?? '子智能体'}$statusSuffix',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: AppType.uiBase, color: titleColor),
-            ),
-          ),
-          if (type.isNotEmpty) ...[
-            const SizedBox(width: 6),
-            Container(
-              key: ValueKey('subagent-type-${item['childSessionId'] ?? ''}'),
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: context.colors.foregroundSubtlest.withValues(
-                  alpha: 0.12,
-                ),
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-              ),
-              child: Text(
-                type,
-                translate: false,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: AppType.uiXs,
-                  color: context.colors.foregroundSubtle,
-                ),
-              ),
-            ),
-          ],
-        ],
+      // 标题独占首行，状态/类型徽标移至次行 Wrap，避免窄屏/大字号下标题被双徽标挤空。
+      title: Text(
+        '${item['title'] ?? tr('子智能体')}$statusSuffix',
+        translate: false,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: AppType.uiBase, color: titleColor),
       ),
-      subtitle: '${item['summary'] ?? ''}'.isEmpty
+      subtitle: !hasMeta
           ? null
-          : Text(
-              '${item['summary']}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: AppType.uiXs,
-                color: context.colors.foregroundSubtle,
-              ),
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (parked || type.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (parked)
+                          Container(
+                            key: ValueKey(
+                              'subagent-parked-${item['childSessionId'] ?? ''}',
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: context.colors.card,
+                              borderRadius: BorderRadius.circular(
+                                AppRadius.pill,
+                              ),
+                              border: Border.all(
+                                color: context.colors.foregroundSubtle
+                                    .withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 5,
+                                  height: 5,
+                                  decoration: BoxDecoration(
+                                    color: context.colors.foregroundSubtle,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '停驻',
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: AppType.uiXs,
+                                    fontWeight: FontWeight.w500,
+                                    color: context.colors.foregroundSubtle,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (type.isNotEmpty)
+                          Container(
+                            key: ValueKey(
+                              'subagent-type-${item['childSessionId'] ?? ''}',
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: context.colors.foregroundSubtlest
+                                  .withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(
+                                AppRadius.pill,
+                              ),
+                            ),
+                            child: Text(
+                              type,
+                              translate: false,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: AppType.uiXs,
+                                color: context.colors.foregroundSubtle,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                if (summary.isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.only(
+                      top: (parked || type.isNotEmpty) ? 3 : 2,
+                    ),
+                    child: Text(
+                      summary,
+                      translate: false,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.uiXs,
+                        color: context.colors.foregroundSubtle,
+                      ),
+                    ),
+                  ),
+              ],
             ),
       trailing: stoppable
           ? // M3 下 IconButton constraints 不生效——styleFrom 最小尺寸
-            // + shrinkWrap（早前批次 的 60dp 拉宽教训）。
-          IconButton(
+            // + shrinkWrap（此前不加会被拉宽到 60dp）。
+            IconButton(
               key: ValueKey('subagent-stop-${item['childSessionId'] ?? ''}'),
               onPressed: stopping
                   ? null
@@ -568,7 +805,11 @@ class _SubagentListSheetState extends State<_SubagentListSheet> {
                       color: context.colors.destructive,
                     ),
             )
-          : const Icon(Icons.chevron_right, size: 16),
+          : const SizedBox(
+              width: 40,
+              height: 40,
+              child: Center(child: Icon(Icons.chevron_right, size: 16)),
+            ),
       onTap: () => _open(item),
     );
   }

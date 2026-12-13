@@ -34,6 +34,25 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets --clobber
           ls -la assets/
 
+      - name: Check out IPA verifier
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+          path: repo
+
+      - name: Verify IPA (unsigned, version = tag, device arm64, no HMS)
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          found=0
+          for ipa in assets/*.ipa; do
+            [ -e "$ipa" ] || continue
+            found=1
+            python3 repo/.github/scripts/check_public_ipa.py "$ipa" --expect-version "$VER"
+          done
+          echo "ipa assets checked: $found"
+
       - name: Set up Android build-tools (apksigner)
         run: |
           # runner 不预装 Android SDK；Flutter release 仅 v2 签名

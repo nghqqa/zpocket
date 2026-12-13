@@ -779,7 +779,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     });
 
-    testWidgets('F3：frame-lost 重放收口后，后续保存不得复活队列正文污染', (tester) async {
+    testWidgets('frame-lost 重放收口后，后续保存不得复活队列正文污染', (tester) async {
       final drafts = _RecordingDraftStore();
       final app = _QueueApp(_MemorySendQueueStore({}), drafts: drafts)
         ..failNextSend = true

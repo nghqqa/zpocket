@@ -5,19 +5,21 @@ import 'package:flutter/material.dart' hide Text;
 
 import '../core/l10n.dart';
 import '../core/localized_text.dart';
+import '../core/official_account_quota.dart' show extractStartPlanWindows;
 import '../core/payload_guard.dart';
 import '../core/theme.dart';
 import '../core/usage_format.dart';
+import '../core/coding_plan_credits.dart';
 import '../core/usage_timezone.dart';
 import '../state/app_state.dart';
 import '../state/app_state_scope.dart';
-import 'conversation_page.dart' show inferEntPlanKind;
+import 'conversation_page.dart' show inferEntFamily, inferEntPlanKind;
 import '../transport/channel_client.dart';
 import '../transport/companion_client.dart';
 import 'coding_plan_reset.dart';
 import 'usage_charts.dart';
 
-/// 用量数据短缓存（2026-10-26 真机验收④）：此前 cp/app 缓存按档**永久**
+/// 用量数据短缓存：此前 cp/app 缓存按档**永久**
 /// 命中（进页拉一次后不再更新，除非手动下拉）——用户体感"统计不是实时的"。
 /// 改为带 TTL 的 SWR 缓存 + 页面停留期周期性非强制刷新；纯类供单测。
 class UsageSnapshotCache<T> {
@@ -63,7 +65,13 @@ class UsagePage extends StatefulWidget {
   /// 测试缝（同 ConversationPage.debugFabHintForce 的 static 形态）：
   /// 重置礼包徽标秒针是否在走表——退后台必须暂停（电量红线），
   /// 回前台恢复。
+  @visibleForTesting
   static bool debugResetTickerActive = false;
+
+  /// 测试缝：徽标判断机会是否到期用的时钟。秒针按真实时钟到期，而 widget
+  /// 测试的 pump 不推进真实时间——用例据此把「到期」拨出来。
+  @visibleForTesting
+  static DateTime Function()? debugResetNow;
 
   @override
   State<UsagePage> createState() => _UsagePageState();
@@ -84,6 +92,17 @@ class _UsagePageState extends State<UsagePage>
   String? _cpError;
   String _family = 'bigmodel';
   bool _familyFallbackTried = false;
+
+  /// 首载自动种子的组合：`lastModel` 是全局单键、不分账号，种子可能
+  /// 落在别的账号的档位上。种子组合拿不到数据时按候选链回落；全部失败时
+  /// 恢复到这里的最初组合与错误态。
+  String? _seedFamily;
+  String? _seedPlanKind;
+
+  /// 自动种子回落链是否还有效：首载为 true；走完一遍或用户手动点过
+  /// chip 后置 false（防死循环，也防覆盖用户选择）。
+  bool _autoSeedPending = true;
+  bool _manualPlanKindSelection = false;
 
   /// 套餐来源（2026-10-27 用户其他需求④）：个人套餐 / Start Plan。
   /// issue #13（首份外部用户报告）：初始档不再硬编码——首载时从活跃
@@ -132,12 +151,12 @@ class _UsagePageState extends State<UsagePage>
 
   // ── 重置额度礼包（2026-10-26 用户："手机端现在是看不见重置的"）──
   /// 桌面 quota-reset 复刻：状态 60s TTL + 单机会倒计时秒针（仅页面
-  /// 打开期间走表）；申领新机会只在开页时问一次（10min 节流对齐官方
-  /// 协调器冷却档——桌面常驻轮询挂机收礼包的形态不搬，电量红线）。
+  /// 打开期间走表）；申领新机会只在开页时问一次，节流在进程级的
+  /// ResetOpportunityGate 里（跨页面保持，官方协调器同口径——桌面常驻
+  /// 轮询挂机收礼包的形态不搬，电量红线）。
   CodingPlanResetStatus? _resetStatus;
   DateTime? _resetLoadedAt;
   static const _resetCacheTtl = Duration(seconds: 60);
-  DateTime? _opportunityAskedAt;
 
   /// 使用中忙态（ValueNotifier：底部弹层与确认框都在别的 route 上，
   /// 页面 setState 不会重建它们——按钮禁用走 notifier 监听）。
@@ -180,7 +199,7 @@ class _UsagePageState extends State<UsagePage>
       _deriveFamily();
       unawaited(_initializeUsagePage());
     }
-    // 验收#18（Bug R）：网络恢复自动重试——错误态下连接回到
+    // 用量页网络恢复重试：网络恢复自动重试——错误态下连接回到
       // online 边沿即重拉两档，不再要求用户退出重进。
     _armRecoveryWatch();
   }
@@ -292,6 +311,9 @@ class _UsagePageState extends State<UsagePage>
       _entLoadedAt = null;
       _resetStatus = null;
       _resetLoadedAt = null;
+      // 用户手动选档后不得再自动改档（回落链到此为止）。
+      _manualPlanKindSelection = true;
+      _autoSeedPending = false;
       // 切换套餐来源复位家族回退标记——否则
       // 一次回退后终身置位，换档后应换族重试的场景被拦死成「未开通」。
       _familyFallbackTried = false;
@@ -301,35 +323,120 @@ class _UsagePageState extends State<UsagePage>
 
   /// 从活跃会话的 config.provider 推断家族（zai/bigmodel），无会话时默认
   /// bigmodel；entitlement 不可用时再回退尝试另一家族。
+  /// 当前在用的模型：正在看的会话 → 上次选的模型；都没有返回空串（调用方
+  /// 再扫其余会话）。
+  String _currentModelProvider(AppState app) {
+    final viewing = app.viewingSessionId;
+    if (viewing != null) {
+      final provider =
+          '${app.conversationStates[viewing]?.config?['provider'] ?? ''}';
+      if (provider.isNotEmpty) return provider;
+    }
+    final last = app.uiPrefs.lastModel ?? '';
+    final cut = last.indexOf('/');
+    return cut > 0 ? last.substring(0, cut) : '';
+  }
+
   void _deriveFamily() {
     final app = AppStateScope.of(context);
-    // issue #13：同时推导套餐档（provider 含 start-plan 即 Start Plan
-    /// 账号）——仅首载 seed，用户手动切换后不再覆盖。
+    // 当前在用的模型优先（正在看的会话 → 上次选的模型）。此前不看是哪个
+    // 会话、扫全部取第一个命中：同时有 Z.AI 与 BigModel 会话时会落到
+    // 另一家，团队版也被归成个人版。
+    final current = _currentModelProvider(app);
+    final providers = <String>[
+      for (final state in app.conversationStates.values)
+        '${state.config?['provider'] ?? ''}',
+    ];
+    // issue #13：同时推导套餐档——仅首载 seed，用户手动切换后不再覆盖。
     if (!_planKindSeeded) {
-      final providers = <String>[];
-      for (final state in app.conversationStates.values) {
-        final cfg = state.snapshot?['config'];
-        final provider = cfg is Map ? '${cfg['provider'] ?? ''}' : '';
-        if (provider.isNotEmpty) providers.add(provider);
-      }
-      _planKind = inferEntPlanKind(allProviders: providers);
+      _planKind = inferEntPlanKind(
+        currentProvider: current,
+        allProviders: providers,
+      );
       _planKindSeeded = true;
+      _seedPlanKind = _planKind;
     }
-    for (final state in app.conversationStates.values) {
-      final cfg = state.snapshot?['config'];
-      final provider = cfg is Map ? '${cfg['provider'] ?? ''}' : '';
-      if (provider.contains('zai')) {
-        _family = 'zai';
-        return;
-      }
-      if (provider.contains('bigmodel')) {
-        _family = 'bigmodel';
-        return;
+    _family = inferEntFamily(currentProvider: current, allProviders: providers);
+    _seedFamily ??= _family;
+  }
+
+  /// 拿不到套餐数据的两种「猜错档」原因（自动回落只对这两种）。
+  bool _isMissingPlanReason(String reason) =>
+      reason == 'not_configured' || reason == 'no_plan';
+
+  /// 自动种子探测的候选组合：换另一家族同档 → 各家族的个人档。
+  /// 档位本来就是个人档时只有「另一家族」这一条。
+  List<({String family, String kind})> _seedProbeOrder() {
+    final family0 = _seedFamily ?? _family;
+    final kind0 = _seedPlanKind ?? _planKind;
+    final other = family0 == 'bigmodel' ? 'zai' : 'bigmodel';
+    return [
+      if (kind0 != 'individual-coding-plan') (family: other, kind: kind0),
+      if (kind0 != 'individual-coding-plan')
+        (family: family0, kind: 'individual-coding-plan'),
+      (family: other, kind: 'individual-coding-plan'),
+    ];
+  }
+
+  /// 按 [_seedProbeOrder] 逐个试查，第一个拿到数据的组合胜出。
+  /// 全部失败返回 null（调用方恢复最初 seed 的组合与错误态）。
+  Future<({String family, String kind, Map<String, dynamic> ent})?>
+  _probeSeedCombos(BridgeSession bridge, int gen) async {
+    for (final combo in _seedProbeOrder()) {
+      final ent = await _callEntitlement(
+        bridge,
+        family: combo.family,
+        planKind: combo.kind,
+      );
+      if (!mounted || gen != _planGeneration) return null;
+      final reason = ent == null
+          ? 'no_bridge'
+          : '${ent['unavailableReason'] ?? ''}';
+      debugPrint(
+        '[usage] seed probe family=${combo.family} kind=${combo.kind} '
+        'reason=$reason',
+      );
+      if (ent != null && reason.isEmpty) {
+        return (family: combo.family, kind: combo.kind, ent: ent);
       }
     }
+    return null;
+  }
+
+  /// 团队套餐不可用的官方两句（桌面端 Detail.tsx 与 zh-CN 文案表的
+  /// teamExpired/teamUnavailable）；字段没命中返回 null 走通用文案。
+  String? _teamPlanUnavailableMessage(Map<String, dynamic>? ent) {
+    if (_planKind != 'team-coding-plan' || ent == null) return null;
+    final raw = '${ent['teamPlanUnavailableReason'] ?? ''}'
+        .trim()
+        .toLowerCase();
+    // 取值以官方 usage-stats.ts 为准："expired" | "unassigned"。
+    return switch (raw) {
+      'expired' => tr('团队套餐已过期，请联系团队管理员。'),
+      'unassigned' => tr('团队套餐未分配，请联系团队管理员。'),
+      _ => null,
+    };
   }
 
   String get _providerId => 'account:$_family-$_planKind';
+
+  /// 加油包：仅个人套餐、灰度开启、余额已知时显示；其余一律静默缺席。
+  Map<String, dynamic>? _credits;
+  int _creditsGen = 0;
+
+  Future<void> _loadCredits() async {
+    final gen = ++_creditsGen;
+    final bridge = AppStateScope.of(context).bridge;
+    if (bridge == null) return;
+    final result = await readCodingPlanCredits(
+      bridge,
+      preferredProviderId: _providerId,
+      accountAccess: _accountAccess,
+      entitlement: _ent,
+    );
+    if (!mounted || gen != _creditsGen) return;
+    setState(() => _credits = result);
+  }
 
   Map<String, dynamic> get _accountAccess =>
       codingPlanScope(_family, _planKind)['accountAccess']
@@ -340,7 +447,7 @@ class _UsagePageState extends State<UsagePage>
     // 响应按"新档缓存键"落盘会把 7 天数据写进 30 天桶——代际号+缓存键
     // 在 await 前捕获，过期响应整体丢弃。
     final gen = ++_planGeneration;
-    final cacheKey = _cpCacheKey;
+    var cacheKey = _cpCacheKey;
     final app = AppStateScope.of(context);
     final bridge = app.bridge;
     if (!mounted || bridge == null) {
@@ -385,17 +492,51 @@ class _UsagePageState extends State<UsagePage>
         // ——回退递归前先查 mounted（递归入口的 AppStateScope.of 会作用于
         // defunct element）。
         if (!mounted) return;
-        if ((reason == 'not_configured' || reason == 'no_plan') &&
-            !_familyFallbackTried) {
-          // 家族猜错（如 zai 账号但活跃会话在 bigmodel provider 上）→ 换族重试一次。
-          _family = _family == 'bigmodel' ? 'zai' : 'bigmodel';
-          _familyFallbackTried = true;
-          debugPrint(
-            '[usage] entitlement unavailable -> fallback family=$_family',
-          );
-          await _loadPlan();
-          return;
+        if (_isMissingPlanReason(reason)) {
+          if (_autoSeedPending && !_manualPlanKindSelection) {
+            // 自动种子猜错账号档位（lastModel 全局单键、不分账号）→
+            // 换另一家族同档，再试各家族的个人档；第一个拿到数据的组合
+            // 胜出。整条链只走一遍。
+            _autoSeedPending = false;
+            final seedEnt = ent;
+            final seedReason = reason;
+            final adopted = await _probeSeedCombos(bridge, gen);
+            if (!mounted) return;
+            if (gen != _planGeneration) return;
+            if (adopted != null) {
+              _family = adopted.family;
+              _planKind = adopted.kind;
+              cacheKey = _cpCacheKey;
+              ent = adopted.ent;
+              reason = '';
+              debugPrint(
+                '[usage] auto seed -> family=$_family kind=$_planKind',
+              );
+            } else {
+              // 全部失败：恢复最初 seed 的组合，展示它原有的错误态。
+              _family = _seedFamily ?? _family;
+              _planKind = _seedPlanKind ?? _planKind;
+              cacheKey = _cpCacheKey;
+              ent = seedEnt;
+              reason = seedReason;
+              debugPrint(
+                '[usage] auto seed exhausted -> seed family=$_family '
+                'kind=$_planKind',
+              );
+            }
+          } else if (!_familyFallbackTried) {
+            // 家族猜错（如 zai 账号但活跃会话在 bigmodel provider 上）→
+            // 换族重试一次（用户手动选档后也保留这一条；档位不动）。
+            _family = _family == 'bigmodel' ? 'zai' : 'bigmodel';
+            _familyFallbackTried = true;
+            debugPrint(
+              '[usage] entitlement unavailable -> fallback family=$_family',
+            );
+            await _loadPlan();
+            return;
+          }
         }
+        if (ent != null) _autoSeedPending = false;
       }
       Map<String, dynamic>? cp;
       if (reason.isEmpty) {
@@ -436,11 +577,14 @@ class _UsagePageState extends State<UsagePage>
           // 仅首载失败出错误页。
           _entLoadedAt = null;
           if (_ent == null) {
-            _cpError = switch (reason) {
-              'not_configured' =>
-                _planKind == 'start-plan'
-                    ? '当前账号未开通 Start Plan（可切回个人套餐查看）。'
-                    : '未找到已连接的编程套餐账号（桌面端登录智谱账号后可查看）。',
+            // 团队档先读快照里的 teamPlanUnavailableReason（官方过期/
+            // 未分配两句），没命中再走下面的 reason 文案。
+            _cpError = _teamPlanUnavailableMessage(ent) ?? switch (reason) {
+              'not_configured' => switch (_planKind) {
+                'start-plan' => '当前账号未开通 Start Plan（可切回个人套餐查看）。',
+                'team-coding-plan' => '当前账号未加入团队套餐（可切回个人套餐查看）。',
+                _ => '未找到已连接的编程套餐账号（桌面端登录智谱账号后可查看）。',
+              },
               'not_authenticated' => '登录后查看剩余额度。',
               'no_plan' => '暂无有效编程套餐。',
               'unavailable' => '额度服务暂不可用，稍后重试。',
@@ -456,6 +600,8 @@ class _UsagePageState extends State<UsagePage>
       // 不再 await 拖住 RefreshIndicator——force 下两段 RPC 各 15s 超时
       // 会让转圈在额度卡就绪后再挂 15-30s。
       unawaited(_loadResetStatus(bridge, force: force));
+      // 加油包依赖本次 entitlement 的资格，成功后另查；失败静默降级。
+      unawaited(_loadCredits());
     } catch (e) {
       debugPrint('[usage] plan load error: $e');
       // （批5）：失败分支同判代际。
@@ -463,7 +609,7 @@ class _UsagePageState extends State<UsagePage>
         setState(() {
           // SWR：已有数据保留旧值+顶部指示消失，不整页翻错。
           if (_ent == null) {
-            // 验收#18 + / ：超时/断连/其它异常
+            // 用量页超时与异常分类：超时/断连/其它异常
             // 统一人话分类，原始异常只进日志。
             _cpError =
                 '${_friendlyLoadError(e)}\n'
@@ -493,12 +639,31 @@ class _UsagePageState extends State<UsagePage>
     'accountAccess': _accountAccess,
   };
 
-  /// 重置额度礼包：状态先行（立即渲染徽标）+ 申领并行（10min 节流）。
-  /// 此前「先 await 申领再查状态」串行——申领 15s 超时会把徽标首现
-  /// 最多拖慢 15s；现两路并发，申领若发放了新机会（granted）再补刷
-  /// 一次状态。两步都失败静默——礼包是增益面，不出错误页不扰套餐主
-  /// 内容；但 debugPrint 留痕（`[usage-reset]` 前缀，三入口统一）供
-  /// 真机 logcat 区分「没机会」与「请求失败」。
+  /// 申领节流与核销轨迹的分桶键：账号 + 当前套餐来源。切档后自动落另
+  /// 一个桶，旧档的冷却与幂等键不会带进新档。
+  String get _resetLedgerScopeKey => resetScopeKey(
+    _resetScope,
+    accountId: resetAccountId(AppStateScope.of(context).activeProfile),
+  );
+
+  ResetUseLedger _resetLedger(String resetType) =>
+      ResetUseLedger.of(_resetLedgerScopeKey, resetType);
+
+  int _usableResetCount(CodingPlanResetStatus? status, DateTime now) =>
+      status == null
+      ? 0
+      : usableResetCount(status.fiveHourExpireAts, now) +
+            usableResetCount(status.weekExpireAts, now);
+
+  /// 重置额度礼包：申领（节流见 ResetOpportunityGate）+ 状态（60s TTL）。
+  /// 两步都失败静默——礼包是增益面，不出错误页不扰套餐主内容。
+  ///
+  /// ZPocket v1.9.0：状态先行、申领并行。上游 v1.1.1 是先 await 申领再查
+  /// 状态——申领 RPC 慢（最长 15s）时徽标首现被拖到申领返回之后，真机上
+  /// 无法区分「没机会」还是「请求慢」。申领仍走上游 ResetOpportunityGate
+  /// （冷却 / 在飞不连发 / nextTryAt），发放了新机会再补刷一次状态。
+  /// 快照代际：切档/强刷后旧代际的在飞响应整体丢弃（与 _planGeneration
+  /// 同理）；scope 桶键取一次快照，申领与补刷同源不漂移。
   Future<void> _loadResetStatus(
     BridgeSession bridge, {
     required bool force,
@@ -509,82 +674,100 @@ class _UsagePageState extends State<UsagePage>
         now.difference(_resetLoadedAt!) < _resetCacheTtl) {
       return;
     }
-    // 快照代际：切档/强刷后旧代际的在飞响应整体丢弃（与 _planGeneration
-    // 同理）；scope 取一次快照，三路 RPC 同源不漂移。
     final gen = _planGeneration;
-    final scope = _resetScope;
-    unawaited(_requestResetOpportunity(bridge, scope, gen));
-    await _fetchResetStatus(bridge, scope, gen);
+    final scopeKey = _resetLedgerScopeKey;
+    unawaited(_requestResetOpportunity(bridge, gen, scopeKey));
+    final status = await _fetchAndApplyResetStatus(bridge);
+    if (status != null && mounted) _observeResetLedgers(status);
   }
 
-  /// 查重置机会快照并落徽标；失败静默留痕。
-  Future<void> _fetchResetStatus(
+  Future<CodingPlanResetStatus?> _fetchResetStatus(BridgeSession bridge) async {
+    final res = await bridge.channels.call(
+      Channels.usageStats,
+      'getCodingPlanResetStatus',
+      [_resetScope],
+      timeout: const Duration(seconds: 15),
+    );
+    return res is Map
+        ? CodingPlanResetStatus.parse(res.cast<String, dynamic>())
+        : null;
+  }
+
+  /// 拉状态并上屏；失败或形状不符返回 null（页面保留上一次的状态）。
+  /// 机会已全部到期的快照直接清空——不留一个自隐藏的徽标占位。
+  Future<CodingPlanResetStatus?> _fetchAndApplyResetStatus(
     BridgeSession bridge,
-    Map<String, dynamic> scope,
-    int gen,
   ) async {
     try {
-      final res = await bridge.channels.call(
-        Channels.usageStats,
-        'getCodingPlanResetStatus',
-        [scope],
-        timeout: const Duration(seconds: 15),
-      );
-      if (!mounted || gen != _planGeneration) return;
-      setState(() {
-        _resetStatus = res is Map
-            ? CodingPlanResetStatus.parse(
-                res.cast<String, dynamic>(),
-                now: DateTime.now(),
-              )
-            : null;
-        _resetLoadedAt = DateTime.now();
-      });
-    } catch (e) {
-      debugPrint('[usage-reset] usage_page status failed: $e');
+      final status = await _fetchResetStatus(bridge);
+      if (mounted) {
+        setState(() {
+          _resetStatus = status;
+          _resetLoadedAt = DateTime.now();
+          if (_usableResetCount(status, DateTime.now()) == 0) _resetStatus = null;
+        });
+      }
+      return status;
+    } catch (_) {
+      return null;
     }
   }
 
-  /// 申领重置机会（10min 节流；成功才吃掉节流窗）。发放了新机会
-  /// （granted）时补刷一次状态，让徽标立即出现。失败静默留痕。
+  /// 用一份新状态对账上一次结果未明的核销（见 ResetUseLedger）。
+  void _observeResetLedgers(CodingPlanResetStatus status) {
+    final now = DateTime.now();
+    for (final type in const ['FIVE_HOUR', 'WEEK']) {
+      _resetLedger(type).observe(status, type, now);
+    }
+  }
+
+  /// 向服务端申领新机会（scope 级资格判断）。节流在 ResetOpportunityGate：
+  /// 此前只有成功才计时，失败时每次刷新都会再发一次，桌面端日志里出现过
+  /// 31 秒内 4 次被拒的申领；在飞期间也不设锁，开页那次申领未返回时点
+  /// 刷新会再发一次（不同幂等键）。
   Future<void> _requestResetOpportunity(
     BridgeSession bridge,
-    Map<String, dynamic> scope,
     int gen,
+    String scopeKey,
   ) async {
-    final now = DateTime.now();
-    if (_opportunityAskedAt != null &&
-        now.difference(_opportunityAskedAt!) < const Duration(minutes: 10)) {
+    final gate = ResetOpportunityGate.forScope(scopeKey);
+    var granted = false;
+    try {
+      await gate.request(
+        Random(),
+        (key) async {
+          final res = await bridge.channels.call(
+            Channels.usageStats,
+            'requestCodingPlanResetOpportunity',
+            [
+              {..._resetScope, 'idempotencyKey': key},
+            ],
+            timeout: const Duration(seconds: 15),
+          );
+          granted = res is Map && res['granted'] == true;
+          return res;
+        },
+      );
+    } catch (e) {
+      debugPrint('[usage] reset opportunity request failed: $e');
       return;
     }
-    try {
-      final res = await bridge.channels.call(
-        Channels.usageStats,
-        'requestCodingPlanResetOpportunity',
-        [
-          {
-            ...scope,
-            'idempotencyKey': createResetIdempotencyKey(Random(), now),
-          },
-        ],
-        timeout: const Duration(seconds: 15),
-      );
-      // 成功后才吃掉 10min 节流——请求发出前置位时，
-      // 瞬时失败（超时/断连）也会错过整个礼品窗；服务端本有 next_try_at
-      // 冷却兜底，失败重发无害。
-      _opportunityAskedAt = DateTime.now();
-      if (res is Map && res['granted'] == true) {
-        await _fetchResetStatus(bridge, scope, gen);
-      }
-    } catch (e) {
-      debugPrint('[usage-reset] usage_page opportunity failed: $e');
-    }
+    // 发放了新机会 → 补刷一次状态（节流已由 gate 记账，这里不会再申领）；
+    // 期间切过档则丢弃（旧档的补刷不得盖住新档）。
+    if (!granted || !mounted || gen != _planGeneration) return;
+    final status = await _fetchAndApplyResetStatus(bridge);
+    if (status != null && mounted) _observeResetLedgers(status);
   }
 
   /// 使用一次重置（官方 useCodingPlanReset：幂等键防重，resetType 二值）。
   /// RPC 在飞最长 15s——期间确认框被系统返回键等关掉后，
   /// 旧实现的无条件双 pop 会把底部弹层连同用量页本体一起弹穿；改为按
   /// 路由栈实际形态逐层收口（只弹自己打开的那两层）。
+  ///
+  /// 幂等键来自 ResetUseLedger：上一次核销结果未明（超时/断网）时先对账，
+  /// 已生效就不再发；重试复用上一次的键，不会多扣一张机会。请求没拿到
+  /// used=true 时也先对账再决定怎么说——服务端其实已处理却提示「超时，
+  /// 请重试」，用户照做就是又一次核销。
   Future<void> _useReset(
     String resetType,
     BuildContext dialogContext,
@@ -594,36 +777,100 @@ class _UsagePageState extends State<UsagePage>
     final bridge = app.bridge;
     if (bridge == null || _resetBusy.value) return;
     final messenger = ScaffoldMessenger.of(context);
+    final ledger = _resetLedger(resetType);
     _resetBusy.value = true;
     try {
-      final res = await bridge.channels.call(
-        Channels.usageStats,
-        'useCodingPlanReset',
-        [
-          {
-            ..._resetScope,
-            'idempotencyKey': createResetIdempotencyKey(
-              Random(),
-              DateTime.now(),
-            ),
-            'resetType': resetType,
-          },
-        ],
-        timeout: const Duration(seconds: 15),
+      final admission = await ledger.admit(
+        reconcile: () => _fetchAndApplyResetStatus(bridge),
+        resetType: resetType,
       );
-      final used = res is Map && res['used'] == true;
       if (!mounted) return;
+      final key = admission.idempotencyKey;
+      if (key == null) {
+        // 被拦下：同样收起两层再提示（提示条画在本页底部，会被弹层盖住）。
+        _popRouteIfCurrent(dialogContext);
+        _popRouteIfCurrent(sheetContext);
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(tr(admission.hint!)),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+        return;
+      }
+      ledger.begin(baselineUsedAt: _resetStatus?.usedAtOf(resetType));
+      var used = false;
+      Object? error;
+      try {
+        final res = await bridge.channels.call(
+          Channels.usageStats,
+          'useCodingPlanReset',
+          [
+            {
+              ..._resetScope,
+              'idempotencyKey': key,
+              'resetType': resetType,
+            },
+          ],
+          timeout: const Duration(seconds: 15),
+        );
+        // 官方 used 只会是 true：其余形状按协议错误处理，不当成功。
+        used = res is Map && res['used'] == true;
+      } catch (e) {
+        error = e;
+      }
+      ledger.end();
+      // 成功才了结这一次核销；失败保留幂等键，重试时服务端按键去重。
+      if (used) ledger.complete();
+      if (!mounted) return;
+      // 失败先对账：读到新的使用记录=其实已生效，按成功交代；状态拉不到
+      // 就看请求期间有没有别的刷新已经对上账。
+      var resolution = used
+          ? ResetUseResolution.completed
+          : ResetUseResolution.pending;
+      CodingPlanResetStatus? fresh;
+      if (!used) {
+        fresh = await _fetchAndApplyResetStatus(bridge);
+        if (!mounted) return;
+        resolution = fresh == null
+            ? ledger.lastResolution
+            : ledger.observe(fresh, resetType, DateTime.now());
+      }
       _popRouteIfCurrent(dialogContext); // 关确认框
       _popRouteIfCurrent(sheetContext); // 关弹层
-      _resetLoadedAt = null; // 状态与额度都强制重拉
-      messenger.showSnackBar(
-        SnackBar(content: Text(used ? '重置成功' : '重置失败，请重试')),
-      );
-      unawaited(_loadPlan(force: true));
-    } catch (_) {
-      if (!mounted) return;
-      _popRouteIfCurrent(dialogContext); // 关确认框
-      messenger.showSnackBar(const SnackBar(content: Text('重置失败，请重试')));
+      if (resolution == ResetUseResolution.completed) {
+        _resetLoadedAt = null; // 状态与额度都强制重拉
+        messenger.showSnackBar(const SnackBar(content: Text('重置成功')));
+        unawaited(_loadPlan(force: true));
+      } else if (resolution == ResetUseResolution.exhausted) {
+        if (error != null) {
+          debugPrint('[usage] reset $resetType failed: $error');
+        }
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(tr(resetUseHintExhausted)),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+        unawaited(_loadPlan(force: true));
+      } else {
+        // 失败同样收起弹层再提示：SnackBar 画在本页 Scaffold 底部，弹层
+        // 不关就被它整个盖住——服务端拒绝时用户只看到确认框消失、没有
+        // 任何解释（「点了没反应」）。原因给人话，原始错误串只进日志。
+        if (error != null) {
+          debugPrint('[usage] reset $resetType failed: $error');
+        }
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              tr(error == null ? '重置失败，请重试' : resetFailureHint(error)),
+            ),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+        // 状态没拉到：留给页面周期刷新补拉，不在这里连发。
+        if (fresh == null) _resetLoadedAt = null;
+      }
     } finally {
       // （批5）：页面可能已 dispose（返回键关弹层再退出）——
       // 已 dispose 的 ValueNotifier 写值在 debug 会 assert。
@@ -643,9 +890,11 @@ class _UsagePageState extends State<UsagePage>
   void _confirmReset(
     String resetType,
     String typeLabel,
+    List<int> expireAts,
     BuildContext sheetContext,
   ) {
     final label = tr(typeLabel);
+    final openedAt = DateTime.now();
     showDialog<void>(
       context: context,
       // RPC 在飞期（最长 15s）确认框不可点屏障关闭——barrier
@@ -654,7 +903,7 @@ class _UsagePageState extends State<UsagePage>
       builder: (dialogContext) => ListenableBuilder(
         listenable: _resetBusy,
         builder: (dialogContext, _) => AlertDialog(
-          title: Text('重置$label？'),
+          title: Text(resetConfirmTitle(typeLabel)),
           content: Text('将消耗 1 次重置机会，立即重置$label的已用额度。'),
           actions: [
             TextButton(
@@ -666,7 +915,19 @@ class _UsagePageState extends State<UsagePage>
             FilledButton(
               onPressed: _resetBusy.value
                   ? null
-                  : () => _useReset(resetType, dialogContext, sheetContext),
+                  : () {
+                      // 打开 500ms 内的点击视同行内「重置」的连点穿透，
+                      // 不核销（官方同款防误触）。
+                      if (DateTime.now().difference(openedAt) <
+                          resetConfirmGuardWindow) {
+                        return;
+                      }
+                      if (usableResetCount(expireAts, DateTime.now()) == 0) {
+                        _onResetExpired(dialogContext, sheetContext);
+                        return;
+                      }
+                      _useReset(resetType, dialogContext, sheetContext);
+                    },
               child: const Text('重置'),
             ),
           ],
@@ -675,9 +936,57 @@ class _UsagePageState extends State<UsagePage>
     );
   }
 
+  /// 机会在弹层/确认框停留期间到期：不发核销（服务端必拒），收起两层、
+  /// 重拉状态并说明原因。
+  void _onResetExpired(BuildContext dialogContext, BuildContext sheetContext) {
+    Navigator.of(dialogContext).pop();
+    _popRouteIfCurrent(sheetContext);
+    final bridge = AppStateScope.of(context).bridge;
+    if (bridge != null) {
+      _resetLoadedAt = null;
+      unawaited(_loadResetStatus(bridge, force: true));
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(tr('重置机会已过期，已更新额度状态'))),
+    );
+  }
+
+  /// 机会在页面上全部到期（徽标秒针到点）：状态清空、徽标随之卸载，
+  /// 并立即重拉一次最新状态。
+  void _onResetOpportunitiesExpired() {
+    if (!mounted) return;
+    final bridge = AppStateScope.of(context).bridge;
+    setState(() {
+      _resetStatus = null;
+      _resetLoadedAt = null;
+    });
+    if (bridge != null) unawaited(_loadResetStatus(bridge, force: true));
+  }
+
   void _showResetSheet() {
-    final status = _resetStatus;
-    if (status == null || !status.hasAny) return;
+    unawaited(_openResetSheet());
+  }
+
+  Future<void> _openResetSheet() async {
+    var status = _resetStatus;
+    var usable = _usableResetCount(status, DateTime.now());
+    if (status == null || usable == 0) {
+      // 机会已全部到期（徽标最长 30s 后才自隐藏）：这一下点按先重拉状态，
+      // 再按最新状态开弹层或说明——不能点了没反应。
+      final bridge = AppStateScope.of(context).bridge;
+      if (bridge == null) return;
+      _resetLoadedAt = null;
+      await _loadResetStatus(bridge, force: true);
+      if (!mounted) return;
+      status = _resetStatus;
+      usable = _usableResetCount(status, DateTime.now());
+      if (usable == 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(tr('重置机会已过期，当前没有可用的重置机会'))),
+        );
+        return;
+      }
+    }
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: context.colors.card,
@@ -726,16 +1035,16 @@ class _UsagePageState extends State<UsagePage>
                 _resetSheetRow(
                   sheetContext,
                   '5 小时额度重置',
-                  status.fiveHourCount,
-                  status.fiveHourExpireAts,
+                  status!.fiveHourExpireAts,
                   'FIVE_HOUR',
+                  '5 小时额度',
                 ),
                 _resetSheetRow(
                   sheetContext,
                   '周额度重置',
-                  status.weekCount,
                   status.weekExpireAts,
                   'WEEK',
+                  '本周额度',
                 ),
               ],
             ),
@@ -748,28 +1057,25 @@ class _UsagePageState extends State<UsagePage>
   Widget _resetSheetRow(
     BuildContext sheetContext,
     String title,
-    int count,
     List<int> expireAts,
     String resetType,
+    String typeLabel,
   ) {
     final now = DateTime.now();
     return ListTile(
       contentPadding: EdgeInsets.zero,
       title: Text(title, style: const TextStyle(fontSize: AppType.uiBase)),
       subtitle: Text(
-        resetRowSubtitle(count, expireAts, now),
+        resetRowSubtitle(expireAts, now),
         style: TextStyle(
           fontSize: AppType.uiXs,
           color: context.colors.foregroundSubtle,
         ),
       ),
       trailing: FilledButton(
-        onPressed: count > 0 && !_resetBusy.value
-            ? () => _confirmReset(
-                resetType,
-                title.replaceAll('额度重置', ''),
-                sheetContext,
-              )
+        // 只认未过期的机会：快照有 60s 缓存，弹层停留期间机会可能到期。
+        onPressed: usableResetCount(expireAts, now) > 0 && !_resetBusy.value
+            ? () => _confirmReset(resetType, typeLabel, expireAts, sheetContext)
             : null,
         // 40<44dp 触控纪律下限。
         style: FilledButton.styleFrom(minimumSize: const Size(64, 44)),
@@ -778,8 +1084,14 @@ class _UsagePageState extends State<UsagePage>
     );
   }
 
-  Future<Map<String, dynamic>?> _callEntitlement(BridgeSession bridge) async {
-    // 验收#18（Bug Q）：页面级 12s 超时——断网时 transport 层
+  Future<Map<String, dynamic>?> _callEntitlement(
+    BridgeSession bridge, {
+    String? family,
+    String? planKind,
+  }) async {
+    // 自动种子回落按候选组合逐个试查，不能只认当前 _family/_planKind。
+    final scope = codingPlanScope(family ?? _family, planKind ?? _planKind);
+    // 用量页超时：页面级 12s 超时——断网时 transport 层
     // 挂死不抛错（RPC 30s 也不触发），用户永远转圈。
     final res = await bridge.channels
         .call(
@@ -788,10 +1100,14 @@ class _UsagePageState extends State<UsagePage>
           [
             {
               'includeSubscription': true,
-              'preferredProviderId': _providerId,
-              'accountAccess': _accountAccess,
+              'preferredProviderId': scope['preferredProviderId'],
+              'accountAccess': scope['accountAccess'],
               'allowDisabledPreferredProvider': true,
-            },
+              // 官方每个额度查询都带：只认这一个套餐，不拿环境变量里的
+              // 用量 API Key 冒充套餐额度（会话页额度卡同口径）。
+              'requirePreferredProvider': true,
+              'allowEnvApiKey': false,
+          },
           ],
           timeout: const Duration(seconds: 30),
         )
@@ -804,7 +1120,7 @@ class _UsagePageState extends State<UsagePage>
     String range = '30d',
   }) async {
     try {
-      // 验收#18（Bug Q）：同 _callEntitlement 的页面级超时。
+      // 用量页超时：同 _callEntitlement 的页面级超时。
       final res = await bridge.channels
           .call(
             Channels.usageStats,
@@ -867,7 +1183,7 @@ class _UsagePageState extends State<UsagePage>
       _appError = null;
     });
     try {
-      // 验收#18（Bug Q）：页面级 12s 超时——断网时 transport 挂死
+      // 用量页超时：页面级 12s 超时——断网时 transport 挂死
       // 连 RPC 30s 都不触发，永远转圈；超时进错误态（人话+重试钮）。
       final res = await bridge.channels
           .call(
@@ -913,7 +1229,7 @@ class _UsagePageState extends State<UsagePage>
           // （SWR 对齐套餐 tab）：重验失败不整段顶掉在屏
           // 内容——错误行由 build 内联在 peek 旧值下方，仅首载无旧值时
           // 独占展示。
-          // 验收#18 + / ：异常人话分类。
+          // 用量页超时与异常分类：异常人话分类。
           _appError = _friendlyLoadError(e);
           _appLoading = false;
         });
@@ -993,6 +1309,7 @@ class _UsagePageState extends State<UsagePage>
               children: [
                 for (final entry in const [
                   ('individual-coding-plan', '个人套餐'),
+                  ('team-coding-plan', '团队套餐'),
                   ('start-plan', 'Start Plan'),
                 ])
                   ChoiceChip(
@@ -1080,6 +1397,7 @@ class _UsagePageState extends State<UsagePage>
               children: [
                 for (final entry in const [
                   ('individual-coding-plan', '个人套餐'),
+                  ('team-coding-plan', '团队套餐'),
                   ('start-plan', 'Start Plan'),
                 ])
                   ChoiceChip(
@@ -1094,13 +1412,19 @@ class _UsagePageState extends State<UsagePage>
           ),
           const SizedBox(height: 14),
           _buildQuotaCards(),
-          if (_resetStatus?.hasAny == true) ...[
+          if (_resetStatus != null) ...[
             const SizedBox(height: 8),
             Center(
               // 秒针收进徽标自带 Timer——此前
               // 页面级 1Hz setState 重建整页（双 tab 全部子树）；多机会/
               // 小时以上档每秒产物相同，30s 一拍足够。
-              child: _ResetBadge(status: _resetStatus!, onPressed: _showResetSheet),
+              child: _ResetBadge(
+                status: _resetStatus!,
+                onPressed: _showResetSheet,
+                // 机会在页面上到期：清掉状态——否则这里留下 8px 空档，
+                // 徽标的秒针也空转到下一次状态刷新（离线时一直转）。
+                onExpired: _onResetOpportunitiesExpired,
+              ),
             ),
           ],
           if (_subscriptionLine() != null) ...[
@@ -1149,9 +1473,49 @@ class _UsagePageState extends State<UsagePage>
     );
   }
 
-  /// 剩余额度四卡：5 小时窗口 / 每周 / 每月工具 / ZCode MCP
-  /// （官方 CodingPlanUsagePanel cards + resolveMcpQuotaLimit 同构）。
+  /// 剩余额度四卡：5 小时 / 每周 / 工具调用 / ZCode MCP
+  /// （官方 CodingPlanUsagePanel cards + resolveMcpQuotaLimit 同构；叫法与
+  /// 官方悬停卡逐字一致，三处展示位统一。工具调用取**每月**那条——官方
+  /// findCodingPlanQuotaLimit(limits, "TIME_LIMIT", 5, 1)，此前取第一条）。
   Widget _buildQuotaCards() {
+    // Start Plan 的额度是逐桶「今日余额」（官方
+    // normalizeZaiStartPlanBalanceLimits 形状），不是 Coding Plan 四档。
+    // remaining.percentage 是 0..1 的**剩余**比例，走四条卡/100-已用 会把
+    // 剩余 80% 画成 99%。个人／团队档的 remaining 兜底保持原样。
+    if (_planKind == 'start-plan') {
+      final windows = extractStartPlanWindows(_ent);
+      if (windows.isEmpty) return const SizedBox.shrink();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  tr('今日余额'),
+                  style: const TextStyle(
+                    fontSize: AppType.uiBase,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                '刷新于 ${_refreshedAt()}',
+                style: TextStyle(
+                  fontSize: AppType.uiSm,
+                  color: context.colors.foregroundSubtlest,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (final w in windows) ...[
+            _startPlanQuotaCard(w.label, w.remainingPercent, w.resetText),
+            const SizedBox(height: 8),
+          ],
+        ],
+      );
+    }
     final quota = _ent?['quota'];
     final limits = quota is Map ? listOf(quota['limits']) : null;
     final mcpAggregate = () {
@@ -1160,18 +1524,18 @@ class _UsagePageState extends State<UsagePage>
     }();
     final cards = <({String label, Map<String, dynamic>? limit, Color color})>[
       (
-        label: '5 小时窗口',
+        label: '5 小时',
         limit: findQuotaLimit(limits, tokenKind: true, unit: 3, number: 5),
         color: context.charts.series[0],
       ),
       (
-        label: '每周用量',
+        label: '每周',
         limit: findQuotaLimit(limits, tokenKind: true, unit: 6),
         color: context.charts.series[1],
       ),
       (
-        label: '每月工具调用',
-        limit: findQuotaLimit(limits, tokenKind: false),
+        label: '工具调用',
+        limit: monthlyToolQuotaLimit(limits),
         color: context.charts.series[2],
       ),
       (
@@ -1179,7 +1543,9 @@ class _UsagePageState extends State<UsagePage>
         limit: mcpAggregate is Map
             ? mcpAggregate.cast<String, dynamic>()
             : null,
-        color: context.charts.series[3],
+        // 官方给 ZCode MCP 的是第 5 号图表色（与会话卡、速览一致）；此前用
+        // 第 4 号红——「剩余 95%」读起来像告警。
+        color: context.charts.series[4],
       ),
     ]..removeWhere((c) => c.limit == null);
     if (cards.isEmpty) {
@@ -1221,7 +1587,85 @@ class _UsagePageState extends State<UsagePage>
           _quotaCard(c.label, c.limit!, c.color),
           const SizedBox(height: 8),
         ],
+        ?_creditsCard(),
       ],
+    );
+  }
+
+  /// 官方桌面「加油包」卡的手机紧凑版：剩余百分比与包数、最近到期；
+  /// 购买仍是电脑端真实支付，本版不在手机 WebView 里发起。
+  Widget? _creditsCard() {
+    final balance = codingPlanCreditsBalance(_credits);
+    if (balance == null || balance.packageCount <= 0) {
+      return null;
+    }
+    final expiry = codingPlanCreditsExpiryText(balance.nearestExpireTime);
+    return Container(
+      key: const ValueKey('usage-credits-card'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: context.colors.card,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: context.colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '加油包',
+                  style: TextStyle(
+                    fontSize: AppType.uiSm,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                balance.remainingPercent == null
+                    ? '${balance.packageCount} 包'
+                    : '剩余 ${formatQuotaPercent(balance.remainingPercent)}% · ${balance.packageCount} 包',
+                style: TextStyle(
+                  fontSize: AppType.uiBase,
+                  fontWeight: FontWeight.w700,
+                  color: context.colors.foreground,
+                ),
+              ),
+            ],
+          ),
+          if (balance.remainingPercent != null) ...[
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: (balance.remainingPercent! / 100).clamp(0.0, 1.0),
+                minHeight: 6,
+                backgroundColor: context.colors.sidebar,
+                valueColor: AlwaysStoppedAnimation(context.charts.series[2]),
+              ),
+            ),
+          ],
+          if (expiry != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              '最近到期 $expiry',
+              style: TextStyle(
+                fontSize: AppType.uiXs,
+                color: context.colors.foregroundSubtle,
+              ),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Text(
+            '购买加油包请到电脑端 ZCode',
+            style: TextStyle(
+              fontSize: AppType.uiXs,
+              color: context.colors.foregroundSubtle,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1240,6 +1684,10 @@ class _UsagePageState extends State<UsagePage>
 
   Widget _quotaCard(String label, Map<String, dynamic>? limit, Color color) {
     final remainPct = quotaRemainingPercent(limit);
+    // 剩余百分比一律一位小数（设计定稿），percentage 缺失
+    // 显示「--」（不是 0.0%）。
+    final remain = quotaRemainingOrNull(limit);
+    final percentText = remain == null ? '--' : '${formatQuotaPercent(remain)}%';
     final fraction = quotaUsageFraction(limit);
     final reset = formatResetTime(limit?['nextResetTime']);
     return Container(
@@ -1260,12 +1708,14 @@ class _UsagePageState extends State<UsagePage>
                   style: const TextStyle(fontSize: AppType.uiSm),
                 ),
               ),
+              // 数字用前景色（与会话卡、速览一致）：浅色下四个档位色落在
+              // 卡片底上只有 3.00–4.41:1；档位色留给进度条。
               Text(
-                '${remainPct >= 10 ? remainPct.toStringAsFixed(0) : remainPct.toStringAsFixed(1)}%',
+                percentText,
                 style: TextStyle(
                   fontSize: AppType.uiLg,
                   fontWeight: FontWeight.w700,
-                  color: color,
+                  color: context.colors.foreground,
                 ),
               ),
             ],
@@ -1292,6 +1742,68 @@ class _UsagePageState extends State<UsagePage>
               color: context.colors.foregroundSubtle,
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  /// Start Plan 单桶余额卡：版式沿用本页额度卡（同容器/内距/字号）——桶名、
+  /// 大号百分比、进度条，底部一行重置时间；进度色与会话卡 Start Plan 余额条一致。
+  Widget _startPlanQuotaCard(
+    String label,
+    double remainingPercent,
+    String resetText,
+  ) {
+    final pct = remainingPercent.clamp(0.0, 100.0).toDouble();
+    final color = context.colors.success;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: context.colors.card,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: context.colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: const TextStyle(fontSize: AppType.uiSm),
+                ),
+              ),
+              Text(
+                '${formatQuotaPercent(pct)}%',
+                style: TextStyle(
+                  fontSize: AppType.uiLg,
+                  fontWeight: FontWeight.w700,
+                  color: context.colors.foreground,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: (pct / 100).clamp(0.0, 1.0),
+              minHeight: 6,
+              backgroundColor: context.colors.sidebar,
+              valueColor: AlwaysStoppedAnimation(color),
+            ),
+          ),
+          if (resetText.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              '${tr('重置')} $resetText',
+              style: TextStyle(
+                fontSize: AppType.uiSm,
+                color: context.colors.foregroundSubtle,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1627,7 +2139,7 @@ class _UsagePageState extends State<UsagePage>
     ];
   }
 
-  /// 按模型趋势（拍板④B，官方 AppUsageDailyModelTrendChart 对位）：
+  /// 按模型趋势（官方 AppUsageDailyModelTrendChart 对位）：
   /// Top6 模型多序列日折线 + 图例（点+名+区间总量）。
   Widget? _appModelTrend(Map<String, dynamic> data) {
     final models =
@@ -2238,7 +2750,14 @@ class _Metric {
 class _ResetBadge extends StatefulWidget {
   final CodingPlanResetStatus status;
   final VoidCallback onPressed;
-  const _ResetBadge({required this.status, required this.onPressed});
+
+  /// 机会在页面上全部到期时调用（官方：机会过期后立即隐藏）。
+  final VoidCallback? onExpired;
+  const _ResetBadge({
+    required this.status,
+    required this.onPressed,
+    this.onExpired,
+  });
 
   @override
   State<_ResetBadge> createState() => _ResetBadgeState();
@@ -2246,12 +2765,21 @@ class _ResetBadge extends StatefulWidget {
 
 class _ResetBadgeState extends State<_ResetBadge> with WidgetsBindingObserver {
   Timer? _ticker;
+  bool _expiredNotified = false;
+
+  DateTime get _now => UsagePage.debugResetNow?.call() ?? DateTime.now();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _armTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ResetBadge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.status, widget.status)) _expiredNotified = false;
   }
 
   /// 秒针（分秒档逐秒、其余 30s 一拍；路由覆盖/后台不空转 setState）。
@@ -2265,14 +2793,26 @@ class _ResetBadgeState extends State<_ResetBadge> with WidgetsBindingObserver {
       }
       final route = ModalRoute.of(context);
       if (route != null && !route.isCurrent) return;
-      // 分秒档（单机会且最早过期<1h）才逐秒重建；否则 30s 一拍。
+      final now = _now;
       final st = widget.status;
-      final soonest = st.soonestExpireAt;
-      final secondly = st.totalCount == 1 &&
-          soonest != null &&
-          soonest - DateTime.now().millisecondsSinceEpoch <
-              60 * 60 * 1000;
-      if (secondly || DateTime.now().second % 30 == 0) setState(() {});
+      // 只看未过期的机会：已过期的那张不再决定走表档位。
+      final usable = usableResetExpireAts(
+        [...st.fiveHourExpireAts, ...st.weekExpireAts],
+        now,
+      );
+      if (usable.isEmpty) {
+        // 状态快照有 60s 缓存，页面级条件还没把过期机会摘掉——交给页面收尾。
+        if (!_expiredNotified) {
+          _expiredNotified = true;
+          widget.onExpired?.call();
+        }
+        return;
+      }
+      // 分秒档（单机会且最早到期 <1h）才逐秒重建；否则 30s 一拍。
+      final soonest = usable.reduce((a, b) => a < b ? a : b);
+      final secondly = usable.length == 1 &&
+          soonest - now.millisecondsSinceEpoch < 60 * 60 * 1000;
+      if (secondly || now.second % 30 == 0) setState(() {});
     });
     UsagePage.debugResetTickerActive = true;
   }
@@ -2303,6 +2843,11 @@ class _ResetBadgeState extends State<_ResetBadge> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    // 官方：机会过期后立即隐藏，下一轮 status 再校正——秒针到点重建本行，
+    // 页面级条件（60s 缓存）还没来得及把过期机会摘掉。
+    if (resetBadgeLabel(widget.status, _now).isEmpty) {
+      return const SizedBox.shrink();
+    }
     return ActionChip(
       key: const ValueKey('reset-opportunity-badge'),
       avatar: Icon(
@@ -2311,7 +2856,7 @@ class _ResetBadgeState extends State<_ResetBadge> with WidgetsBindingObserver {
         color: context.colors.interactionAskForeground,
       ),
       label: Text(
-        resetBadgeLabel(widget.status, DateTime.now()),
+        resetBadgeLabel(widget.status, _now),
         style: TextStyle(
           fontSize: AppType.uiCaption,
           fontWeight: FontWeight.w500,
@@ -2808,7 +3353,7 @@ class _UsageHeatmapViewState extends State<UsageHeatmapView> {
             // 小尺寸胶囊，不挤压图例与明细；协议无「按来源」维度故
             // 只提供两档（不伪造第三档）。按模型着色是每日粒度专属
             //（每周格无「当日 top 模型」语义），周档只留总用量色阶。
-            // 候选 13 验收反馈：数据源无按模型维度（个人套餐 monitor
+            // 真机反馈：数据源无按模型维度（个人套餐 monitor
             // 接口不携带）时隐藏整组切换——点了没反应的死开关比没有
             // 更误导；色阶保持总用量档。
             if (_gran == _HeatGran.daily && topModelByDate.isNotEmpty)

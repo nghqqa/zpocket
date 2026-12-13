@@ -1,4 +1,4 @@
-// 对抗审查 ④/②：Dart 侧 invokeMethod 的方法名必须与原生 when 分支
+// 对抗审查发现：Dart 侧 invokeMethod 的方法名必须与原生 when 分支
 // 一一对应——通道名/方法名错配在运行时表现为 MissingPluginException 被
 // catch 吞掉（应用内更新"永远已是最新"事故）。本测试静态解析两侧源码
 // 做契约断言（android_manifest_guard 同族静态守卫先例）。
@@ -39,7 +39,7 @@ void main() {
       missing,
       isEmpty,
       reason: 'Dart 调用 ${missing.toList()} 在原生 companion/update 无分支'
-          '——运行时 MissingPluginException 被吞（H1 同族事故）',
+          '——运行时 MissingPluginException 不得被吞',
     );
   });
 
@@ -120,6 +120,57 @@ void main() {
         reason: 'PdfRendererPlugin.kt 缺少 $m 分支',
       );
     }
+    // iOS 对位：Swift 方法与载荷键必须与 Android 同源契约一致。
+    final pdfIosSrc = File('ios/Runner/PdfChannel.swift').readAsStringSync();
+    for (final m in ['open', 'renderPage', 'close']) {
+      expect(
+        pdfIosSrc.contains('case "$m"'),
+        isTrue,
+        reason: 'PdfChannel.swift 缺少 $m 分支',
+      );
+    }
+    for (final key in ['handle', 'pageCount', 'encrypted']) {
+      expect(
+        pdfIosSrc.contains('"$key"'),
+        isTrue,
+        reason: 'PdfChannel.swift 应产出键/错误码 $key',
+      );
+    }
+    expect(
+      File('ios/Runner/AppDelegate.swift')
+          .readAsStringSync()
+          .contains('PdfChannel.attach(messenger: messenger)'),
+      isTrue,
+      reason: 'PDFKit 通道未注册时调用会 MissingPluginException',
+    );
+
+    expect(
+      pdfIosSrc.contains('format.scale = 1') &&
+          pdfIosSrc.contains('UIGraphicsImageRenderer(size: size, format: format)'),
+      isTrue,
+      reason: 'iOS 必须按 1 倍真实像素渲染，不能用设备 scale 突破像素上限',
+    );
+    expect(
+      pdfIosSrc.contains('page.thumbnail(of: size, for: .mediaBox)') &&
+          pdfIosSrc.contains('rotation == 90 || rotation == 270'),
+      isTrue,
+      reason: '旋转 PDF 交给 PDFKit thumbnail 并交换宽高，禁止未旋转 CTM 裁切',
+    );
+    final thumbnailAt = pdfIosSrc.indexOf(
+      'page.thumbnail(of: size, for: .mediaBox)',
+    );
+    final rendererAt = pdfIosSrc.indexOf(
+      'UIGraphicsImageRenderer(size: size, format: format)',
+    );
+    expect(
+      thumbnailAt >= 0 &&
+          rendererAt >= 0 &&
+          thumbnailAt < rendererAt &&
+          pdfIosSrc.contains('throw NSError(domain: "PdfChannel", code: 2)'),
+      isTrue,
+      reason: '退化页（缩略图尺寸为 0）必须明确报错，不能静默回一张全白图',
+    );
+
     // ⑳ 载荷键与错误码双向契约（防 Kotlin 改键名而 Dart 假桩测试照绿）
     for (final key in ['handle', 'pageCount', 'encrypted']) {
       expect(

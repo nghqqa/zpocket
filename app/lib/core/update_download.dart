@@ -8,13 +8,15 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import 'test_network_policy.dart';
+
 /// 测试缝：镜像前缀覆盖。
 @visibleForTesting
 String? debugMirrorPrefixOverride;
 
 const kDefaultMirrorPrefix = 'https://ghproxy.com/';
 
-/// 对抗审查 ②：下载大小硬上限（防恶意/异常响应写满磁盘；官方包
+/// 对抗审查发现：下载大小硬上限（防恶意/异常响应写满磁盘；官方包
 /// 现 ~35MB，上限留 4 倍余量）。
 const kMaxUpdateBytes = 150 * 1024 * 1024;
 
@@ -34,7 +36,7 @@ class UpdateDownload {
 
   void cancel() => _cancelled = true;
 
-  /// ②：真正中止在途请求并释放连接（此前 cancel 只置 flag——服务器
+  /// 真正中止在途请求并释放连接（此前 cancel 只置 flag——服务器
   /// 挂起时 await for 永不结束，请求与 socket 永久悬挂）。
   void dispose() {
     _cancelled = true;
@@ -44,7 +46,7 @@ class UpdateDownload {
   /// 下载 [url]（直连失败自动改走镜像）到 [target]。
   /// onProgress(已收字节, 总字节|null)。支持从 [target] 已有字节续传
   /// （Range）——续传前提：服务器对 Range 返回 206；返回 200 则从头下。
-  /// 对抗审查 ②M3：服务器 416=本地已有字节≥资源大小（此前直抛=完整
+  /// 对抗审查发现：服务器 416=本地已有字节≥资源大小（此前直抛=完整
   /// 文件场景重试恒 416 死锁）。抛本异常由调用方把现有文件交校验。
   static bool isRangeSatisfied(Object e) =>
       e is UpdateDownloadException && e.reason == 'http-416';
@@ -61,8 +63,12 @@ class UpdateDownload {
       return;
     } on UpdateDownloadException catch (e) {
       // 确定性失败不进镜像（cancelled=用户意图；oversized=大小上限；
-      // http-416=Range 已满足——重试同结果，交调用方处置）。
-      if (_cancelled || e.reason == 'oversized' || e.reason == 'http-416') {
+      // http-416=Range 已满足——重试同结果，交调用方处置；
+      // network-disabled=测试环境网络策略，镜像同样不会放行）。
+      if (_cancelled ||
+          e.reason == 'oversized' ||
+          e.reason == 'http-416' ||
+          e.reason == 'network-disabled') {
         rethrow;
       }
       directError = e;
@@ -100,6 +106,10 @@ class UpdateDownload {
     File target, {
     void Function(int received, int? total)? onProgress,
   }) async {
+    // 测试环境默认传输不访问非回环地址（生产环境恒放行）。
+    if (!directOriginAllowedByDefault(Uri.parse(url))) {
+      throw const UpdateDownloadException('network-disabled');
+    }
     final existed = await target.exists() ? await target.length() : 0;
     final req = await _client.getUrl(Uri.parse(url)).timeout(
           const Duration(seconds: 12),
@@ -114,7 +124,7 @@ class UpdateDownload {
     final res = await req.close().timeout(const Duration(seconds: 15));
     if (res.statusCode == 416) {
       res.drain<void>();
-      // ②M3：本地已有 ≥ 资源大小（多半是上次下载完整但用户取消了安装）
+      // 本地已有 ≥ 资源大小（多半是上次下载完整但用户取消了安装）
       // ——映射为专用错误，调用方应把现有文件交 SHA 校验而非死循环重试。
       throw const UpdateDownloadException('http-416');
     }
@@ -152,7 +162,7 @@ class UpdateDownload {
         }
         sink.add(chunk);
         received += chunk.length;
-        // ②：大小硬上限（超限即停——恶意/异常响应不得写满磁盘）。
+        // 大小硬上限（超限即停——恶意/异常响应不得写满磁盘）。
         if (received > kMaxUpdateBytes) {
           await sink.flush();
           await sink.close();

@@ -80,12 +80,18 @@ class _HomeShellState extends State<HomeShell> {
         }
         if (app.pendingOpenWelfare) {
           app.pendingOpenWelfare = false;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted || SettingsWelfarePage.isRouteOpen) return;
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SettingsWelfarePage()),
-            );
-          });
+          if (app.uiPrefs.welfareEnabled) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted ||
+                  !app.uiPrefs.welfareEnabled ||
+                  SettingsWelfarePage.isRouteOpen) {
+                return;
+              }
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const SettingsWelfarePage()),
+              );
+            });
+          }
         }
         if (app.profiles.isEmpty && app.phase == LinkPhase.offline) {
           _announcedSwap = false;

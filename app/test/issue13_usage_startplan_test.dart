@@ -21,6 +21,43 @@ class _StartPlanApp extends AppState {
 }
 
 void main() {
+  testWidgets('错误态的档位切换行包含团队套餐（此前只有个人套餐与 Start Plan）', (tester) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('companion/timezone'),
+      (call) async => 'Asia/Shanghai',
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        const MethodChannel('companion/timezone'),
+        null,
+      ),
+    );
+    final app = _StartPlanApp();
+    app.uiPrefs.debugMarkLoadedForTest();
+    await tester.pumpWidget(
+      AppStateScope(
+        app: app,
+        child: const MaterialApp(home: UsagePage()),
+      ),
+    );
+    for (var i = 0; i < 60; i++) {
+      await tester.pump(const Duration(milliseconds: 300));
+      if (find
+          .byKey(const ValueKey('plan-kind-error-individual-coding-plan'))
+          .evaluate()
+          .isNotEmpty) {
+        break;
+      }
+    }
+    expect(
+      find.byKey(const ValueKey('plan-kind-error-team-coding-plan')),
+      findsOneWidget,
+      reason: '团队版账号要能选到自己的档，否则只能看个人套餐的错误提示',
+    );
+    expect(find.text('团队套餐'), findsOneWidget);
+  });
   test('首载推导映射：provider 含 start-plan → start-plan 档（inferEntPlanKind）', () {
     // issue #13 修复的数据源：_deriveFamily 首载 seed 用同一映射。
     expect(

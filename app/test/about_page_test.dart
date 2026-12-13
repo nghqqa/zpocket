@@ -30,6 +30,11 @@ void main() {
     expect(find.text('1.0.0'), findsOneWidget);
     expect(find.textContaining('社区驱动的第三方客户端'), findsOneWidget);
     expect(find.textContaining('官方服务条款'), findsOneWidget);
+    // ZPocket 只做安卓：关于页副标题保持「安卓客户端」。上游随 iOS 版
+    // （v1.1.0）改成了平台中性的「手机客户端」，本 fork 不采用。本页比
+    // 上游多一块更新源选择器，滚动后副标题会滚出懒构建区——在首屏断言。
+    expect(find.text('ZCode 桌面端的非官方安卓客户端'), findsOneWidget);
+    expect(find.textContaining('手机客户端'), findsNothing);
     await tester.scrollUntilVisible(
       find.textContaining('无遥测'),
       200,
@@ -92,6 +97,10 @@ void main() {
     addTearDown(() => L10n.setTestLocale('zh-CN'));
     await _pumpAbout(tester);
     expect(find.text('About ZPocket'), findsOneWidget);
+    expect(
+      find.text('Unofficial Android client for ZCode desktop'),
+      findsOneWidget,
+    );
     await tester.scrollUntilVisible(
       find.text('Notices'),
       200,

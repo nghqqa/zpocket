@@ -51,7 +51,8 @@ outside this app's scope, but useful to know.
 **Problem**: a permanently open WebSocket keeps waking the radio.
 **Decision**: by default, drop the connection ~90 s after the app goes to the
 background and reconnect on return. Only the optional approval-alert mode
-keeps a background connection.
+keeps a background connection. This describes Android; iOS has no background
+connection at all, because the system suspends the app (see #26).
 **Cost**: no real-time task-completion notification unless approval alerts are
 enabled; returning to the app costs a reconnect and a cache refresh.
 
@@ -142,6 +143,14 @@ from magic-byte sniffing.
 rather than a direct save; a huge conversation file still costs the agent a
 read+write round-trip. It will be simplified if the official protocol adds a
 general byte channel.
+**Update (v1.1.1)**: PDF is now the exception to "no direct read". The
+desktop's file service answers `stat` and ranged reads, so a PDF that the
+agent references in a reply is fetched on demand — in 256 KiB chunks, only
+after the user taps the card — checked for size, modification time and the
+PDF signature, and rendered in-app (up to 16 MiB; a truncated or changed
+file is never shown). User attachments gained in-app preview for text
+(≤512 KiB) and PDF on the same principle. Other generated files — images,
+spreadsheets, video, Office — still ride the artifact path.
 
 ## 13. Light-first visual system, dark follows the system
 
@@ -256,7 +265,8 @@ rely on today (the official service has a server-side mobile push
 capability, but it is not enabled by default).
 **Decision**: notifications are computed on-device from subscription state
 diffs; anything real-time in the background requires a live connection,
-which only the optional approval-alert mode keeps (#4).
+which only the optional approval-alert mode keeps (#4), and only on
+Android — iOS has no background connection (see #26).
 **Cost**: no background task-completion pings while disconnected;
 notification fidelity is bounded by what the subscribed state carries.
 
@@ -305,3 +315,24 @@ tracked as issues rather than promised away.
 **Cost**: older desktop versions may stay broken longer; issue reports are
 the main coverage for other environments — the bug report template asks for
 the app version, the device, and the ZCode desktop version.
+
+## 26. iOS is distributed as an unsigned IPA that users sign themselves
+
+**Problem**: distributing an iOS build normally means the App Store or
+TestFlight, which in turn means a paid Apple Developer account; the project
+does neither, and users still need a way to run the iOS build on their own
+iPhone.
+**Decision**: publish an unsigned IPA built from the release tag on GitHub
+Actions, and have users sign and install it with their own Apple ID through a
+sideloading tool (Sideloadly, AltStore). No TestFlight, no App Store, no paid
+developer account. The README documents the steps and the limits.
+**Cost**: a free-Apple-ID signature expires after 7 days and must be
+refreshed with the same Apple ID; iPhone only, portrait; no background
+keep-alive (iOS has no foreground service), so no live background
+notifications; no in-app updates — a new version means downloading and
+re-signing; whether previously saved login data survives re-signing with a
+different Apple ID is unverified.
+**Benefit**: zero account cost for the project and for users, the signing
+identity stays under the user's own control, and the IPA is built from the
+public source tree in public CI, so the build itself is traceable.
+

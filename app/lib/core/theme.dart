@@ -40,6 +40,7 @@ class AppColors {
     required this.success,
     required this.destructive,
     required this.warning,
+    required this.warningOnTint,
     required this.running,
     required this.linkBlue,
     required this.idleTask,
@@ -97,6 +98,13 @@ class AppColors {
   final Color success;
   final Color destructive;
   final Color warning;
+
+  /// 置于淡底（品牌蓝 8%／琥珀 8%）上的可读警示字。浅色=琥珀 800 档 #92400E：
+  /// warning 本尊 #B45309 在连线图「当前电脑」卡的品牌蓝淡底上 4.19:1、在
+  /// 琥珀淡底上 4.50:1 临界（视觉复核必修——那条警示写的正是
+  /// 「电脑端登录了哪个账号」）；深色=warning 本尊（淡底上约 7:1）。连线、
+  /// 圆点等图形仍用 warning（门槛 3:1）。既有色值零变化。
+  final Color warningOnTint;
 
   /// 运行中状态色（浅=琥珀 #B45309 / 深=官方 warning #FF8A30）。
   /// 官方铁证 run-status-presentation.ts:12-17 running=bg-warning+
@@ -300,6 +308,7 @@ class AppThemeSpec extends ThemeExtension<AppThemeSpec> {
       // 注释的 AA 加深先例。
       destructive: Color(0xFFC62828),
       warning: Color(0xFFB45309),
+      warningOnTint: Color(0xFF92400E), // 淡底上的警示字（见字段注释）
       running: Color(0xFFB45309),
       linkBlue: Color(0xFF0B7FFF),
       idleTask: Color(0xFF9E77ED),
@@ -418,6 +427,7 @@ class AppThemeSpec extends ThemeExtension<AppThemeSpec> {
       success: Color(0xFF46BF72),
       destructive: Color(0xFFFF5C5C),
       warning: Color(0xFFFF8A30),
+      warningOnTint: Color(0xFFFF8A30), // 深色本尊在淡底上已达标
       running: Color(0xFFFF8A30),
       linkBlue: Color(0xFF4099FF),
       idleTask: Color(0xFF7B5CE5),

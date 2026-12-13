@@ -44,6 +44,27 @@ class _ArchiveSnackBarApp extends _HomeApp {
   Future<dynamic> archiveTask(String taskId) async => archiveCalls++;
 }
 
+/// 切换失败时活动工作区保持不变（真实语义：开栈失败不落位，桥不出现）——
+/// 让会话页留在「等待工作区」循环里承接工作区层的原因。
+class _StayOnFailApp extends _HomeApp {
+  @override
+  Future<void> switchToProject(
+    Map<String, dynamic> project, {
+    bool keepHomePreview = false,
+  }) async {
+    projectSwitches++;
+    homePhase = LinkPhase.connecting;
+    _workspaceError = errorAfterSwitch;
+    if (_workspaceError == null) {
+      homePhase = LinkPhase.online;
+      _switchedWs = {
+        'workspacePath': primaryRootOf(project) ?? 'project-navigation',
+      };
+    }
+    notifyListeners();
+  }
+}
+
 class _HomeApp extends AppState {
   @override
   bool get loaded => true;
@@ -206,7 +227,7 @@ Future<void> _narrow(WidgetTester tester) async {
   addTearDown(() => tester.binding.setSurfaceSize(null));
 }
 
-/// marketing-claim-1：主页领取卡插槽假控制器（真状态机见
+/// 早前批次：主页领取卡插槽假控制器（真状态机见
 /// marketing_controller_test；此处只验插槽渲染与零卡零占位）。
 class _SlotMarketing extends MarketingController {
   _SlotMarketing(MarketingDelivery? seed)
@@ -238,7 +259,7 @@ void main() {
     _task('t4', '项目A置顶任务', 'p1', now - 90000, pinned: true),
   ];
 
-  // 候选 15 验收 ：run 线未读可见/已读隐藏（真机实锤常驻的是
+  // run 线未读可见/已读隐藏（常驻的是
   // WorkflowRunLines 而非 preview——三种卡变体全部加未读门）。
   testWidgets('run 线：未读任务可见 run 行，已读任务隐藏', (tester) async {
     await _narrow(tester);
@@ -528,7 +549,9 @@ void main() {
     expect(find.text('新会话'), findsNothing, reason: '取消只放弃进入草稿；后台切换完成不得再擅自导航');
   });
 
-  testWidgets('切换失败留在主页并提示，不进入新会话', (tester) async {
+  // 新建任务选项目后切换失败：提示必须透出工作区层的原因（修复前恒为
+  // 通用「工作区切换未完成，请稍后重试」——用户不知道该去电脑上点开）。
+  testWidgets('切换失败留在主页并提示具体原因，不进入新会话', (tester) async {
     await _narrow(tester);
     final app = _HomeApp()
       ..tasks = rows()
@@ -542,8 +565,94 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
 
-    expect(find.textContaining('工作区切换未完成'), findsOneWidget);
+    expect(app.projectSwitches, 1);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.textContaining('打开工作区失败：模拟'),
+      ),
+      findsOneWidget,
+      reason: '底部提示=工作区层的人话档',
+    );
+    expect(
+      find.textContaining('工作区切换未完成'),
+      findsNothing,
+      reason: '修复前：通用文案盖掉具体原因',
+    );
     expect(find.text('新会话'), findsNothing);
+  });
+
+  // 跨项目任务点卡后，会话页已在
+  // 栈上并把工作区层的原因透出到错误态（工作区就绪后原地自动续订），首页
+  // 路径不再叠一条底部提示——修复前弹通用「工作区切换未完成」，中间版本弹
+  // 同一句原因，都与页面错误态同屏重复。
+  testWidgets('跨项目任务点卡切换失败：原因由会话页错误态承接，不叠底部提示', (tester) async {
+    await _narrow(tester);
+    const reason = '电脑端窗口里没有打开这个工作区：请在电脑上点开它，或切换到其他工作区';
+    final app = _StayOnFailApp()
+      ..tasks = rows()
+      ..errorAfterSwitch = reason;
+    await tester.pumpWidget(_host(app));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('cross-task-card-t2')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(app.projectSwitches, 1);
+    // 原因在会话页错误态上，恰好一处。
+    expect(
+      find.descendant(
+        of: find.byType(ConversationPage, skipOffstage: false),
+        matching: find.textContaining('电脑端窗口里没有打开这个工作区'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byType(SnackBar, skipOffstage: false),
+      findsNothing,
+      reason: '修复前：底部再弹一条通用「工作区切换未完成，请稍后重试」',
+    );
+    expect(find.textContaining('工作区切换未完成'), findsNothing);
+  });
+
+  testWidgets('跨项目任务长按动作切换失败：提示带具体原因且无 Bad state 前缀', (
+    tester,
+  ) async {
+    await _narrow(tester);
+    const reason = '电脑端窗口里没有打开这个工作区：请在电脑上点开它，或切换到其他工作区';
+    final app = _HomeApp()
+      ..tasks = rows()
+      ..errorAfterSwitch = reason;
+    await tester.pumpWidget(_host(app));
+    await tester.pump();
+
+    await tester.longPress(find.byKey(const ValueKey('cross-task-card-t2')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('置顶'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // 归属护栏先切工作区，切换失败=动作不执行。
+    expect(app.projectSwitches, 1);
+    expect(app.pinCalls, 0);
+    expect(
+      find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.textContaining('电脑端窗口里没有打开这个工作区'),
+      ),
+      findsOneWidget,
+      reason: '修复前：提示恒为「…: Bad state: 工作区切换未完成，请稍后重试」',
+    );
+    expect(
+      find.textContaining('Bad state'),
+      findsNothing,
+      reason: '内部 StateError 前缀不裸给用户',
+    );
   });
 
   testWidgets('项目组默认 3 条，再显示 5 个后全部出现', (tester) async {
@@ -615,7 +724,7 @@ void main() {
     expect(find.text('更早任务 0'), findsOneWidget);
   });
 
-  testWidgets('验收#10（Bug E）：跨项目任务长按弹菜单不切工作区，动作执行时才切', (tester) async {
+  testWidgets('跨项目任务长按弹菜单不切工作区，动作执行时才切', (tester) async {
     await _narrow(tester);
     final app = _HomeApp()..tasks = rows();
     await tester.pumpWidget(_host(app));
@@ -791,10 +900,11 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  // marketing-claim-1：领取卡插槽在主页 header 下方（_TaskHomeView 内）。
+  // 早前批次：领取卡插槽在主页 header 下方（_TaskHomeView 内）。
   testWidgets('领取卡：主页在线态出卡（header 下方）；无卡零占位', (tester) async {
     await _narrow(tester);
     final app = _HomeApp();
+    app.uiPrefs.setWelfareEnabled(true);
     app.tasks = rows();
     app.marketing = _SlotMarketing(
       const MarketingDelivery(
@@ -814,6 +924,7 @@ void main() {
 
     // 无卡：同页零渲染（插槽零高度）。
     final app2 = _HomeApp();
+    app2.uiPrefs.setWelfareEnabled(true);
     app2.tasks = rows();
     app2.marketing = _SlotMarketing(null);
     await tester.pumpWidget(_host(app2));

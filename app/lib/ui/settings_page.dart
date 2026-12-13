@@ -159,7 +159,10 @@ class SettingsPage extends StatelessWidget {
                 '查看各账号福利活动、领取状态与福利包余量',
                 style: TextStyle(fontSize: AppType.uiCaption),
               ),
-              trailing: const Icon(Icons.chevron_right, size: 18),
+              trailing: _trailingWithSummary(
+                context,
+                app.uiPrefs.welfareEnabled ? tr('已开启') : tr('未开启'),
+              ),
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => const SettingsWelfarePage()),
               ),

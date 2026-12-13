@@ -1,62 +1,117 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart' hide Text;
+
 import '../core/localized_text.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../core/code_highlight.dart';
+import '../core/assistant_preview_cards.dart';
 import '../core/theme.dart';
 import 'app_widgets.dart';
 import 'workspace_path_actions.dart';
 
-/// 本地路径链接预处理（早期反馈②b）：agent 回复常带
-/// `[文件名](G:\path with space\文件.txt)`——路径含空格/反斜杠不是
-/// 合法 CommonMark 目标，渲染器会原样输出。预处理把本地路径
-/// 百分号编码成可解析链接，再由 a: 样式渲染为绿色文件名（桌面观感）。
-final _localLinkRe = RegExp(
-  r'\[([^\]\n]+)\]\(([A-Za-z]:\\[^)\n]*|/[^\s)][^)\n]*)\)',
+/// Markdown 本地路径链接预处理：绝对路径保持既有绿色文件链接；
+/// 有 PDF 回调时，相对路径、`~/`、`file://` 与裸文件名也编码为可点链接。
+final _fileLinkRe = RegExp(
+  r'\[([^\]\n]+)\]\((<[^>\n]*>|(?:[^()\n]|\([^()\n]*\))+)\)',
 );
 
-String _encodeSegment(String s) => s.replaceAllMapped(_localLinkRe, (m) {
-      final label = m.group(1)!;
-      final path = m.group(2)!;
-      // 契约：href 为百分号编码形态（含 %5C 反斜杠），解码在 onTapLink。
-      return '[$label](${Uri.encodeFull(path)})';
+String _linkTarget(String source) {
+  var href = source.trim();
+  if (href.startsWith('<')) {
+    final end = href.indexOf('>');
+    if (end > 0) href = href.substring(1, end);
+  } else {
+    final titled = RegExp(r'''^(\S+)\s+(?:"[^"]*"|'[^']*')$''')
+        .firstMatch(href);
+    if (titled != null) href = titled.group(1)!;
+  }
+  return href;
+}
+
+bool _isAbsoluteLocalPath(String path) =>
+    RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path) || path.startsWith('/');
+
+bool _isNetworkPath(String path) {
+  if (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path)) return false;
+  return RegExp(r'^[A-Za-z][A-Za-z\d+.-]*:').hasMatch(path) &&
+      !path.toLowerCase().startsWith('file:');
+}
+
+bool _isPdfTarget(String path) =>
+    !_isNetworkPath(path) && isAssistantPdfFilePath(path);
+
+String _encodeSegment(String segment, bool includePdfLinks) =>
+    segment.replaceAllMapped(_fileLinkRe, (match) {
+      final label = match.group(1)!;
+      final path = _linkTarget(match.group(2)!);
+      if (!_isAbsoluteLocalPath(path) &&
+          !(includePdfLinks && _isPdfTarget(path))) {
+        return match.group(0)!;
+      }
+      final encoded = Uri.encodeFull(path)
+          .replaceAllMapped(
+            RegExp(r'%25([0-9A-Fa-f]{2})'),
+            (match) => '%${match.group(1)!.toUpperCase()}',
+          )
+          .replaceAll('(', '%28')
+          .replaceAll(')', '%29');
+      return '[$label]($encoded)';
     });
 
-String _encodeLocalLinks(String data) {
-  // 围栏代码块内路径不做改写（内容保真）。行内码：文件下载
+String _encodeLocalLinks(String data, {required bool includePdfLinks}) {
+  // 围栏代码块（```/~~~/<pre>/<code>，assistantMarkdownCodeRanges 圈定）
+  // 内路径不做改写（内容保真）。围栏之外的行内码：文件下载批
   // （2026-11-13）把「形如工作区路径」的行内码转成绿色文件链接——
   // 点按走 onTapLink → 文件动作面板（预览/保存/复制）；非路径行内码
-  // 原样保留。
-  final blocks = data.split('```');
+  // 原样保留（见 _encodeTextSegment）。
+  final codeRanges = assistantMarkdownCodeRanges(data);
+  if (codeRanges.isEmpty) {
+    return _encodeTextSegment(data, includePdfLinks);
+  }
   final out = <String>[];
-  for (var i = 0; i < blocks.length; i++) {
-    if (i.isOdd) {
-      out.add(blocks[i]);
+  var cursor = 0;
+  for (final range in codeRanges) {
+    if (range[0] > cursor) {
+      out.add(
+        _encodeTextSegment(data.substring(cursor, range[0]), includePdfLinks),
+      );
+    }
+    out.add(data.substring(range[0], range[1]));
+    cursor = range[1];
+  }
+  if (cursor < data.length) {
+    out.add(_encodeTextSegment(data.substring(cursor), includePdfLinks));
+  }
+  return out.join();
+}
+
+/// 围栏外文本段的编码：先把我方行内码改写成工作区文件链接（上游范围
+/// 扫描不认识反引号行内码），再走上游 _encodeSegment（绝对路径/可选
+/// PDF 链接）；无行内码的段直接短路。
+String _encodeTextSegment(String segment, bool includePdfLinks) {
+  final spans = segment.split('`');
+  if (spans.length < 2) return _encodeSegment(segment, includePdfLinks);
+  final out = <String>[];
+  for (var j = 0; j < spans.length; j++) {
+    if (j.isEven) {
+      out.add(_encodeSegment(spans[j], includePdfLinks));
       continue;
     }
-    final spans = blocks[i].split('`');
-    final seg = <String>[];
-    for (var j = 0; j < spans.length; j++) {
-      if (j.isEven) {
-        seg.add(_encodeSegment(spans[j]));
-        continue;
-      }
-      final code = spans[j];
-      final candidate = code.trim();
-      if (looksLikeWorkspacePath(candidate)) {
-        final label = candidate.split(RegExp(r'[\\/]')).last;
-        seg.add('[$label](${Uri.encodeFull(candidate)})');
-      } else {
-        seg.add(code);
-      }
+    final code = spans[j];
+    final candidate = code.trim();
+    if (looksLikeWorkspacePath(candidate)) {
+      final label = candidate.split(RegExp(r'[\\/]')).last;
+      out.add('[$label](${Uri.encodeFull(candidate)})');
+    } else {
+      out.add(code);
     }
-    out.add(seg.join('`'));
   }
-  return out.join('```');
+  return out.join('`');
 }
 
 /// 助手消息 markdown 渲染（阶段 1：基础排版；2026-11-04 换 flutter_markdown_plus）+
@@ -69,11 +124,15 @@ class MarkdownView extends StatelessWidget {
   /// 语法高亮总开关（设置→对话；默认开）。由调用方从 uiPrefs 传入。
   final bool codeHighlightEnabled;
 
+  /// Agent PDF 文件链接；缺省保持本地链接既有的无响应行为。
+  final Future<void> Function(String path)? onOpenPdf;
+
   const MarkdownView({
     super.key,
     required this.data,
     this.streaming = false,
     this.codeHighlightEnabled = true,
+    this.onOpenPdf,
   });
 
   @override
@@ -92,51 +151,62 @@ class MarkdownView extends StatelessWidget {
     // 按文本反查（同内容多块同语言，键不敏感）。禁用/流式时跳过全文
     // 正则扫描（审查 B：流式期间 O(n²)/帧纯浪费）。
     final highlightOn = codeHighlightEnabled && !streaming;
-    final languages = highlightOn ? _fenceLanguages(data) : const <String, String>{};
+    final languages = highlightOn
+        ? _fenceLanguages(data)
+        : const <String, String>{};
     return L10nScope(
       enabled: false,
       child: MarkdownBody(
-      data: _encodeLocalLinks(streaming ? '$data ▍' : data),
-      builders: {
-        'pre': _PreHighlightBuilder(
-          brightness: brightness,
-          enabled: highlightOn,
-          baseStyle: styleSheet.code ?? const TextStyle(fontFamily: 'monospace'),
-          languages: languages,
-          padding: styleSheet.codeblockPadding ?? const EdgeInsets.all(12),
+        data: _encodeLocalLinks(
+          streaming ? '$data ▍' : data,
+          includePdfLinks: onOpenPdf != null,
         ),
-      },
-      // 点链接的响应分两类（批4 反馈④，2026-10-23 用户拍板；文件
-      // 下载批 2026-11-13 二期把本地路径从「静默」升级为「文件动作」）：
-      // - 本地文件路径：file 通道（stat/checkFilesExist/readFileRange）
-      //   已打通——点按弹动作面板（预览/保存到手机/复制路径）。
-      // - 网络链接：保持可点（提示+复制）。
-      onTapLink: (text, href, title) {
-        if (href == null || href.isEmpty) return;
-        // 非 ASCII/非法 %xx 会让 decodeFull 抛 ArgumentError——
-        // 守卫解码，失败用原样。
-        String decoded;
-        try {
-          decoded = Uri.decodeFull(href);
-        } catch (_) {
-          decoded = href;
-        }
-        final isLocal =
-            RegExp(r'^[A-Za-z]:[\\/]').hasMatch(decoded) ||
-                decoded.startsWith('/');
-        if (isLocal) {
-          unawaited(openWorkspacePathActions(context, decoded));
-          return;
-        }
-        Clipboard.setData(ClipboardData(text: decoded));
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('链接：$decoded'),
-            duration: const Duration(seconds: 2),
+        builders: {
+          'pre': _PreHighlightBuilder(
+            brightness: brightness,
+            enabled: highlightOn,
+            baseStyle:
+                styleSheet.code ?? const TextStyle(fontFamily: 'monospace'),
+            languages: languages,
+            padding: styleSheet.codeblockPadding ?? const EdgeInsets.all(12),
           ),
-        );
-      },
-      styleSheet: styleSheet,
+        },
+        // 点链接的响应分三类（批4 反馈④，2026-10-23 用户拍板；Agent
+        // PDF 直读=上游 assistant_pdf 链路；文件下载批 2026-11-13 二期
+        // 把其余本地路径从「静默」升级为「文件动作」）：
+        // - PDF 文件路径：onOpenPdf 直读（Host fileService）。
+        // - 其余本地文件路径：file 通道（stat/checkFilesExist/
+        //   readFileRange）已打通——点按弹动作面板（预览/保存到手机/
+        //   复制路径）。
+        // - 网络链接：保持可点（提示+复制）。
+        onTapLink: (text, href, title) {
+          if (href == null || href.isEmpty) return;
+          // 非 ASCII/非法 %xx 会让 decodeFull 抛 ArgumentError——
+          // 守卫解码，失败用原样。
+          String decoded;
+          try {
+            decoded = Uri.decodeFull(href);
+          } catch (_) {
+            decoded = href;
+          }
+          final localPdf = onOpenPdf != null && _isPdfTarget(decoded);
+          if (localPdf) {
+            unawaited(onOpenPdf!(decoded));
+            return;
+          }
+          if (_isAbsoluteLocalPath(decoded)) {
+            unawaited(openWorkspacePathActions(context, decoded));
+            return;
+          }
+          Clipboard.setData(ClipboardData(text: decoded));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('链接：$decoded'),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        },
+        styleSheet: styleSheet,
       ),
     );
   }
@@ -146,92 +216,79 @@ class MarkdownView extends StatelessWidget {
   MarkdownStyleSheet _buildStyleSheet(
     BuildContext context,
     MarkdownStyleSheet base,
-  ) =>
-      base.copyWith(
-// 排版密度对齐官方（2026-10-22 对抗审查收敛项：正文 1.6 无字距
-        // vs 官方 leading-[1.75] tracking-wide，message.tsx:1368）。
-        p: TextStyle(
-          fontSize: AppType.uiBase,
-          color: context.colors.foreground,
-          // 验收回填（2026-10-22 三档反馈）：1.6 太紧/1.75 稍松 → 1.7。
-          height: 1.7,
-          letterSpacing: 0.2,
-        ),
-        listBullet: TextStyle(
-          fontSize: AppType.uiBase,
-          // 官方 marker:text-foreground-subtlest（markdown-list.tsx:20,43）
-          // ——序号/bullet 比正文退一档，不再同浓。
-          color: context.colors.foregroundSubtlest,
-          height: 1.7,
-        ),
-        // 标题分节呼吸感：官方 h1=18/h2=16/h3=14 且统一 mt-6 mb-4
-        // （message.tsx:441-446）——此前零边距挤成一块。
-        h1: const TextStyle(
-          fontSize: AppType.uiXl,
-          fontWeight: FontWeight.w600,
-        ),
-        h2: const TextStyle(
-          fontSize: AppType.uiLg,
-          fontWeight: FontWeight.w600,
-        ),
-        h3: const TextStyle(
-          fontSize: AppType.uiBase,
-          fontWeight: FontWeight.w600,
-        ),
-        h1Padding: const EdgeInsets.fromLTRB(0, 24, 0, 16),
-        h2Padding: const EdgeInsets.fromLTRB(0, 24, 0, 16),
-        h3Padding: const EdgeInsets.fromLTRB(0, 24, 0, 16),
-        blockSpacing: 12,
-        // 引用块对齐官方（markdown-blockquote.tsx:14）：无底色无圆角，
-        // 2px 左线+左 12 缩进+subtle 文字——此前 surface 底卡观感。
-        blockquoteDecoration: BoxDecoration(
-          border: Border(left: BorderSide(color: context.colors.border, width: 2)),
-        ),
-        blockquotePadding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
-        code: TextStyle(
-          fontFamily: 'monospace',
-          fontSize: AppType.uiCaption,
-          color: context.colors.foreground,
-        ),
-        // 代码块圆角对齐官方 rounded-xl(12)（code-block.tsx:155）。
-        codeblockDecoration: BoxDecoration(
-          color: context.colors.surface,
-          borderRadius: BorderRadius.circular(AppRadius.block),
-          border: Border.all(color: context.colors.border),
-        ),
-        codeblockPadding: const EdgeInsets.all(12),
-        tableBorder: TableBorder.all(
-          color: context.colors.border,
-          borderRadius: BorderRadius.circular(AppRadius.sm),
-        ),
-        tableCellsDecoration: BoxDecoration(color: context.colors.card),
-        // flutter_markdown_plus（2026-11-04 换包）新增表头单元格装饰，
-        // 且默认回退 tableCellsDecoration——表头会被染成 card 底色，
-        // 与旧包"表头透明、仅偶数数据行着色"的既有观感不一致。依赖替换
-        // 不应夹带设计变更：显式透明把表头钉回旧观感（A/B 像素差归零）。
-        tableHeadCellsDecoration: const BoxDecoration(),
-        // 表格手机端优化（2026-10-20 用户反馈"表格没针对手机优化"）：
-        // 默认 FlexColumnWidth 把列硬塞进屏宽=与桌面同款挤压；改
-        // IntrinsicColumnWidth（列宽随内容）后渲染器自动
-        // 包横向 SingleChildScrollView+Scrollbar——宽表滚动看，窄表原样。
-        tableColumnWidth: const IntrinsicColumnWidth(),
-        tableCellsPadding: const EdgeInsets.symmetric(
-          horizontal: 10,
-          vertical: 6,
-        ),
-        blockquote: TextStyle(
-          fontSize: AppType.uiBase,
-          color: context.colors.foregroundSubtle,
-          height: 1.7,
-        ),
-        // ②b：文件链接=绿色文件名（无下划线，桌面观感）。
-        a: TextStyle(
-          fontSize: AppType.uiBase,
-          color: context.colors.success,
-          decoration: TextDecoration.none,
-          fontWeight: FontWeight.w500,
-        ),
-      );
+  ) => base.copyWith(
+    // 排版密度对齐官方（2026-10-22 对抗审查收敛项：正文 1.6 无字距
+    // vs 官方 leading-[1.75] tracking-wide，message.tsx:1368）。
+    p: TextStyle(
+      fontSize: AppType.uiBase,
+      color: context.colors.foreground,
+      // 验收回填（2026-10-22 三档反馈）：1.6 太紧/1.75 稍松 → 1.7。
+      height: 1.7,
+      letterSpacing: 0.2,
+    ),
+    listBullet: TextStyle(
+      fontSize: AppType.uiBase,
+      // 官方 marker:text-foreground-subtlest（markdown-list.tsx:20,43）
+      // ——序号/bullet 比正文退一档，不再同浓。
+      color: context.colors.foregroundSubtlest,
+      height: 1.7,
+    ),
+    // 标题分节呼吸感：官方 h1=18/h2=16/h3=14 且统一 mt-6 mb-4
+    // （message.tsx:441-446）——此前零边距挤成一块。
+    h1: const TextStyle(fontSize: AppType.uiXl, fontWeight: FontWeight.w600),
+    h2: const TextStyle(fontSize: AppType.uiLg, fontWeight: FontWeight.w600),
+    h3: const TextStyle(fontSize: AppType.uiBase, fontWeight: FontWeight.w600),
+    h1Padding: const EdgeInsets.fromLTRB(0, 24, 0, 16),
+    h2Padding: const EdgeInsets.fromLTRB(0, 24, 0, 16),
+    h3Padding: const EdgeInsets.fromLTRB(0, 24, 0, 16),
+    blockSpacing: 12,
+    // 引用块对齐官方（markdown-blockquote.tsx:14）：无底色无圆角，
+    // 2px 左线+左 12 缩进+subtle 文字——此前 surface 底卡观感。
+    blockquoteDecoration: BoxDecoration(
+      border: Border(left: BorderSide(color: context.colors.border, width: 2)),
+    ),
+    blockquotePadding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
+    code: TextStyle(
+      fontFamily: 'monospace',
+      fontSize: AppType.uiCaption,
+      color: context.colors.foreground,
+    ),
+    // 代码块圆角对齐官方 rounded-xl(12)（code-block.tsx:155）。
+    codeblockDecoration: BoxDecoration(
+      color: context.colors.surface,
+      borderRadius: BorderRadius.circular(AppRadius.block),
+      border: Border.all(color: context.colors.border),
+    ),
+    codeblockPadding: const EdgeInsets.all(12),
+    tableBorder: TableBorder.all(
+      color: context.colors.border,
+      borderRadius: BorderRadius.circular(AppRadius.sm),
+    ),
+    tableCellsDecoration: BoxDecoration(color: context.colors.card),
+    // flutter_markdown_plus（2026-11-04 换包）新增表头单元格装饰，
+    // 且默认回退 tableCellsDecoration——表头会被染成 card 底色，
+    // 与旧包"表头透明、仅偶数数据行着色"的既有观感不一致。依赖替换
+    // 不应夹带设计变更：显式透明把表头钉回旧观感（A/B 像素差归零）。
+    tableHeadCellsDecoration: const BoxDecoration(),
+    // 表格手机端优化（2026-10-20 用户反馈"表格没针对手机优化"）：
+    // 默认 FlexColumnWidth 把列硬塞进屏宽=与桌面同款挤压；改
+    // IntrinsicColumnWidth（列宽随内容）后渲染器自动
+    // 包横向 SingleChildScrollView+Scrollbar——宽表滚动看，窄表原样。
+    tableColumnWidth: const IntrinsicColumnWidth(),
+    tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+    blockquote: TextStyle(
+      fontSize: AppType.uiBase,
+      color: context.colors.foregroundSubtle,
+      height: 1.7,
+    ),
+    // ②b：文件链接=绿色文件名（无下划线，桌面观感）。
+    a: TextStyle(
+      fontSize: AppType.uiBase,
+      color: context.colors.success,
+      decoration: TextDecoration.none,
+      fontWeight: FontWeight.w500,
+    ),
+  );
 }
 
 /// 原文围栏语言提取：```lang\n...\n``` → {代码文本.trim(): lang}。
@@ -282,8 +339,9 @@ class _PreHighlightBuilder extends MarkdownElementBuilder {
       source = source.substring(0, source.length - 1);
     }
     final language = enabled ? languages[source.trim()] : null;
-    final spans =
-        language != null ? highlightCode(source, language, brightness: brightness) : null;
+    final spans = language != null
+        ? highlightCode(source, language, brightness: brightness)
+        : null;
     // 2026-10-23 用户反馈批：代码块右上角一键复制（官方
     // CodeBlockCopyButton code-block.tsx:454 对位，复制代码原文非渲染
     // 文本）。按钮浮在横向滚动壳之上，不随代码横向滚动。
@@ -296,11 +354,7 @@ class _PreHighlightBuilder extends MarkdownElementBuilder {
                   TextSpan(style: baseStyle, children: spans),
                   softWrap: false,
                 )
-              : Text(
-                  source,
-                  style: baseStyle,
-                  softWrap: false,
-                ),
+              : Text(source, style: baseStyle, softWrap: false),
         ),
         Positioned(
           top: 0,

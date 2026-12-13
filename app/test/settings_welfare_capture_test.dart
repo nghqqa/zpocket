@@ -10,10 +10,12 @@ import 'package:zpocket/core/welfare_human_check.dart';
 import 'package:zpocket/state/account_store.dart';
 import 'package:zpocket/state/app_state.dart';
 import 'package:zpocket/state/app_state_scope.dart';
+import 'package:zpocket/state/ui_prefs.dart';
 import 'package:zpocket/state/welfare_center_controller.dart';
 import 'package:zpocket/transport/marketing_client.dart';
 import 'package:zpocket/transport/relay_v2.dart' show RelayV2AuthRequired;
 import 'package:zpocket/ui/settings_notifications_page.dart';
+import 'package:zpocket/ui/settings_page.dart';
 import 'package:zpocket/ui/settings_welfare_page.dart';
 
 import 'real_font_snapshot.dart';
@@ -158,7 +160,9 @@ Future<AppState> _seedWelfareApp({
     }
   }
 
-  final app = AppState(accountStore: accounts)..loaded = true;
+  final prefs = UiPrefs(storage: _MemStorage());
+  await prefs.setWelfareEnabled(true);
+  final app = AppState(accountStore: accounts, uiPrefs: prefs)..loaded = true;
   app.welfareCenter = WelfareCenterController(
     accountStore: accounts,
     startPlanClient: OfficialStartPlanDirectClient(
@@ -365,12 +369,84 @@ void main() {
     await snapWithRealFonts(tester, 'welfare-wide-840');
   });
 
-  testWidgets('采集·设置-通知页（含官方福利提醒开关）', (tester) async {
+  testWidgets('采集·福利中心默认关闭态（浅/深/英文）', (tester) async {
+    for (final b in [Brightness.light, Brightness.dark]) {
+      final tag = b == Brightness.dark ? 'dark' : 'light';
+      tester.view.physicalSize = const Size(375, 806);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final app = AppState()..loaded = true;
+      addTearDown(app.dispose);
+      await tester.pumpWidget(_wrap(app, b, const SettingsWelfarePage()));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(tester.takeException(), isNull);
+      await snapWithRealFonts(tester, 'welfare-disabled-$tag');
+    }
+
+    L10n.setTestLocale('en-US');
+    tester.view.physicalSize = const Size(375, 806);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final enApp = AppState()..loaded = true;
+    addTearDown(enApp.dispose);
+    await tester.pumpWidget(
+      _wrap(enApp, Brightness.light, const SettingsWelfarePage()),
+    );
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(tester.takeException(), isNull);
+    await snapWithRealFonts(tester, 'welfare-disabled-en');
+  });
+
+  testWidgets('采集·设置一级页（含福利中心未开启摘要，浅/深）', (tester) async {
+    for (final b in [Brightness.light, Brightness.dark]) {
+      final tag = b == Brightness.dark ? 'dark' : 'light';
+      tester.view.physicalSize = const Size(375, 806);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final app = AppState()..loaded = true;
+      addTearDown(app.dispose);
+      await tester.pumpWidget(_wrap(app, b, const SettingsPage()));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(tester.takeException(), isNull);
+      await snapWithRealFonts(tester, 'settings-welfare-off-$tag');
+    }
+  });
+
+  testWidgets('采集·设置-通知页（总开关关闭时官方福利提醒禁用态）', (tester) async {
     tester.view.physicalSize = const Size(375, 806);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
     final app = AppState()..loaded = true;
+    addTearDown(app.dispose);
+    await tester.pumpWidget(
+      _wrap(app, Brightness.light, const SettingsNotificationsPage()),
+    );
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await snapWithRealFonts(
+      tester,
+      'welfare-notifications-settings-disabled-light',
+    );
+  });
+
+  testWidgets('采集·设置-通知页（含官方福利提醒开关）', (tester) async {
+    tester.view.physicalSize = const Size(375, 806);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final prefs = UiPrefs(storage: _MemStorage());
+    await prefs.setWelfareEnabled(true);
+    final app = AppState(uiPrefs: prefs)..loaded = true;
     addTearDown(app.dispose);
     await tester.pumpWidget(
       _wrap(app, Brightness.light, const SettingsNotificationsPage()),

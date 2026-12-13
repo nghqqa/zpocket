@@ -223,7 +223,7 @@ void main() {
       expect(e.single.channel, NotifyChannel.goals);
     });
 
-    test('F25：active → verifying = 目标验证中（首见通知；旧语义静默已按拍板升级）',
+    test('active → verifying = 目标验证中（首见通知；旧语义静默已按拍板升级）',
         () {
       final e = diffTask(
         sid, 't1', snap(goalStatus: 'active'), snap(goalStatus: 'verifying'),
@@ -243,7 +243,7 @@ void main() {
       expect(same, isEmpty);
     });
 
-    test('F25：迭代循环去重——goalVerifyingSeen 后 verifying→active→verifying 不重发',
+    test('迭代循环去重——goalVerifyingSeen 后 verifying→active→verifying 不重发',
         () {
       // 首轮进入：未记账 → 发。
       final first = diffTask(
@@ -259,7 +259,7 @@ void main() {
       expect(loop, isEmpty, reason: '迭代循环防轰炸（修复前红=每次 verifying 都发）');
     });
 
-    test('F25：goal 落定重置记账——新一轮目标 verifying 再发', () {
+    test('goal 落定重置记账——新一轮目标 verifying 再发', () {
       final again = diffTask(
         sid, 't1',
         snap(goalStatus: 'active', goalVerifyingSeen: true),
@@ -300,7 +300,7 @@ void main() {
       expect(r4.nextBaselines['t1']!.goalVerifyingSeen, isFalse);
     });
 
-    test('F26：审批事件带 toolName、完成事件带 preview 透传', () {
+    test('审批事件带 toolName、完成事件带 preview 透传', () {
       final ap = diffTask(
         sid, 't1',
         snap(),

@@ -601,4 +601,106 @@ void main() {
       contains(NotificationService.welfareNotificationId),
     );
   });
+
+  test('总开关真实回环：关闭态零请求，验证中关停中止提交且零 claim/confirm', () async {
+    final dir = await Directory.systemTemp.createTemp('welfare_ctrl_pf7_');
+    final welfareStore = WelfareNotifyStore(dir);
+    addTearDown(() async {
+      await welfareStore.close();
+      if (await dir.exists()) await dir.delete(recursive: true);
+    });
+    final server = await _LoopbackMarketingServer.start();
+    addTearDown(server.close);
+
+    server.onTouch = (_) => {
+      'Bearer jwt-a': (
+        status: 200,
+        body: _touchBodyWithCampaign('cmp-pf7', planId: 'plan-pf7'),
+      ),
+    };
+    server.onClaim = (_, _, _) => const (
+      status: 200,
+      body: {
+        'code': 0,
+        'data': {
+          'plan': {
+            'entitlements': [
+              {'entitlement_id': 'e1', 'show_name': 'GLM-5.3-Flash'},
+            ],
+          },
+        },
+      },
+    );
+
+    final accounts = AccountStore(storage: _MemStorage());
+    final idA = await accounts.save(
+      jwt: 'jwt-a',
+      provider: 'bigmodel',
+      identity: 'acc-a',
+      setActive: true,
+    );
+    final backend = _FakeBackend();
+    final notifyService = NotificationService(backend: backend);
+    await notifyService.init();
+    await welfareStore.load();
+
+    var featureEnabled = false;
+    var balanceHits = 0;
+    final ctrl = WelfareCenterController(
+      accountStore: accounts,
+      notifyStore: welfareStore,
+      startPlanClient: OfficialStartPlanDirectClient(
+        httpGet: (_, _) async {
+          balanceHits++;
+          return const (
+            statusCode: 200,
+            body: '{"code":0,"data":{"plans":[],"balances":[]}}',
+          );
+        },
+      ),
+      originProvider: () => server.origin,
+      deviceMidProvider: () async => '0f0b9ee9-3b1c-4a4e-9d2f-6d7c8f9a0b1c',
+      localeProvider: () => 'zh-CN',
+      appVersionProvider: () async => '1.0.11-test',
+      platformProvider: () => 'android',
+      notifyServiceProvider: () => notifyService,
+      featureEnabledProvider: () => featureEnabled,
+      notifyEnabledProvider: () => true,
+      clock: () => DateTime(2026, 12, 1, 12, 0),
+    );
+    addTearDown(ctrl.dispose);
+
+    // 1) 总开关关闭：refreshAll 与强制通知检查均零 HTTP 请求、零通知
+    await ctrl.refreshAll(forceBalance: true);
+    await ctrl.checkAllAccountsForNotification(force: true);
+    expect(server.touchAuthHeaders, isEmpty);
+    expect(balanceHits, 0);
+    expect(backend.shown, isEmpty);
+    expect(
+      backend.cancelled,
+      contains(NotificationService.welfareNotificationId),
+    );
+
+    // 2) 开启总开关后可正常拉取；验证码回调期间关闭总开关 -> 必须中止且零 claim/confirm
+    featureEnabled = true;
+    await ctrl.refreshAll(forceBalance: true);
+    expect(server.touchAuthHeaders, hasLength(1));
+    expect(balanceHits, 1);
+    final delivery = ctrl.entries.single.delivery!;
+
+    final outcome = await ctrl.claimForAccount(
+      accountId: idA,
+      expectedDelivery: delivery,
+      captchaLauncher: (_) async {
+        featureEnabled = false;
+        ctrl.resetForDisabled();
+        return const MarketingCaptchaProof(verifyParam: 'proof-late', region: 'cn');
+      },
+    );
+    expect(outcome.success, isFalse);
+    expect(outcome.cancelled, isTrue);
+    expect(server.claimHits, 0, reason: '验证途中关闭总开关绝不得提交 claim');
+    expect(server.actionConfirmHits, 0, reason: '中止后绝不得补报 confirm');
+    expect(ctrl.entries, isEmpty);
+  });
 }

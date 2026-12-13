@@ -97,10 +97,29 @@ void main() {
           check('${entry.key}/card', entry.value, c.card, 3.0, '卡片上状态图标');
         }
       });
+      test('$name 警示字落在淡底上（连线图电脑卡：当前卡=品牌蓝 8%，其余=琥珀 8%）',
+          () {
+        // 警示字在品牌蓝淡底上 4.19:1（浅），不到正文 4.5:1 门槛。
+        // 底色按页面背景合成（比白卡更保守）。
+        final brandTint = Color.lerp(c.background, c.brandAccent, AppAlpha.faint)!;
+        final amberTint = Color.lerp(c.background, c.warning, AppAlpha.faint)!;
+        check('warningOnTint/品牌蓝淡底', c.warningOnTint, brandTint, 4.5,
+            '淡底上的警示正文');
+        check('warningOnTint/琥珀淡底', c.warningOnTint, amberTint, 4.5,
+            '淡底上的警示正文');
+      });
       test('$name 按钮文字（实底前景 vs 实底）', () {
         check('onBrand/brand', c.onBrand, c.brand, 4.5, '主按钮文字');
         check('onBrandAccent/brandAccent', c.onBrandAccent, c.brandAccent, 3.0,
-            'FAB/点睛实底图标（批1-5 校准定稿档）');
+            'FAB/点睛实底图标');
+      });
+      test('$name 用量速览团队徽标字（描边小徽标：字=前景档，底=surface 叠 card）',
+          () {
+        // 团队卡与个人卡套餐名相同，右侧的
+        // 「团队」徽标是唯一的语义锚点——字色用前景档（strongText），
+        // 不与其余灰色小徽标同用次级字色。
+        check('foreground/surface⊕card', c.foreground, composite(c.surface, c.card),
+            4.5, '速览团队徽标字');
       });
     }
 
@@ -115,24 +134,38 @@ void main() {
         () {
       final l = AppThemeSpec.light.colors, d = AppThemeSpec.dark.colors;
       // 深 subtlest 36%（2.67:1）/ 浅 45%（2.68:1）：辅助文字档——
-      // 2026-11-05 反馈④用户拍板折中（正文 vs 工具行/思考行层级差此前
+      // 正文与工具行/思考行的层级差此前
       // 只达官方 40%/30% 档的六成；官方本档 2.35:1，此处保留一档可读
-      // 性），等效果成对回撤，/+本批记录在案。
+      // 性），等效果成对回撤。
       expect(ratio(composite(d.foregroundSubtlest, d.background), d.background),
           allOf(greaterThan(2.5), lessThan(3.0)),
           reason: '深 subtlest 应处 2.5-3 辅助档；越界=校准漂移');
       expect(ratio(composite(l.foregroundSubtlest, l.background), l.background),
           allOf(greaterThan(2.5), lessThan(3.0)),
           reason: '浅 subtlest 同为辅助档（与深色等效果成对）');
-      // 深 foregroundSubtle/card 4.49 临界（官方 60% 值起步，批2 复核记录）。
+      // 深 foregroundSubtle/card 4.49 临界（官方 60% 值起步）。
       expect(
           ratio(composite(d.foregroundSubtle, d.card), d.card),
           greaterThan(4.4),
           reason: '深 subtle on card 官方档临界带 4.4-4.5，跌破=漂移');
-      // 浅错误横幅红字 on 8% 粉底 3.79（基线既有，待用户解锁修正）。
+      // 浅错误横幅红字 on 8% 粉底 3.79（基线既有，记录在案）。
       final pink = Color.lerp(l.background, l.destructive, 0.08)!;
       expect(ratio(l.destructive, pink), greaterThan(3.5),
           reason: '浅错误横幅红字（记录在案 3.79，跌破 3.5=恶化）');
+      // 用量页额度卡的进度条用图表色。数字此前也跟着图表色走，浅色下四个
+      // 档位色落在卡上只有 3.00–4.41:1、不到正文门槛——已改用前景色
+      // （按产品要求），由 usage_quota_labels_test 钉住。
+      // ZCode MCP 卡是官方第 5 号图表色（三处
+      // 统一成官方橙）：浅色卡上 3.00:1（精确 2.998，压图形门槛 3:1
+      // 一线；原第 4 号红 4.51:1），深色 6.02:1。作为非文字图形记录在案
+      // 放行。
+      expect(ratio(AppThemeSpec.light.charts.series[4], l.card),
+          allOf(greaterThan(2.9), lessThan(3.1)),
+          reason: '浅色 ZCode MCP 进度条（官方第 5 号橙）记录在案 3.00:1；'
+              '跌破 2.9=恶化，升破 3.1=色值已变须更新记录');
+      expect(ratio(AppThemeSpec.dark.charts.series[4], d.card),
+          greaterThan(6.0),
+          reason: '深色 ZCode MCP 进度条记录在案 6.02:1');
     });
   });
 }

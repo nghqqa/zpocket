@@ -122,7 +122,7 @@ const kCompanionChannels = <CompanionChannel>[
   ),
   CompanionChannel(
     name: 'companion/hms_asr',
-    androidOwner: 'src/voiceHms 条件源集 HmsAsrPlugin.kt（仅 -PvoiceHms）',
+    androidOwner: '维护者私包原生实现（按构建配置挂载；公开树不含该引擎）',
     iosPlan: CompanionIosPlan.notApplicable,
     iosNote: 'iOS 永不编译 HMS（无对应源集，VOICE_HMS 仅 Android 注入）；'
         'hmsVoiceConfigured 在 iOS 恒 false，语音自动走 sys_asr',
@@ -137,9 +137,9 @@ const kCompanionChannels = <CompanionChannel>[
   ),
   CompanionChannel(
     name: 'companion/pdf',
-    androidOwner: 'PdfRendererPlugin.kt',
+    androidOwner: 'PdfRendererPlugin.kt（iOS 对位=PdfChannel.swift）',
     iosPlan: CompanionIosPlan.swift,
-    iosNote: '待后续批以 PDFKit 对位；当前由 supportsInAppPdfPreview=false 门控，'
-        'PDF 产物保持走 BinaryArtifactPage 分享降级',
+    iosNote: '已交付：PDFKit 逐页光栅化（PdfChannel.swift）；会话附件与工作流 '
+        'PDF 均由 supportsInAppPdfPreview 门控进入应用内预览，失败可分享降级',
   ),
 ];

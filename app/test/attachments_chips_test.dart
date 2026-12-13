@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zpocket/core/l10n.dart';
 import 'package:zpocket/ui/attachments_compose.dart';
 
 /// 回填律：附件区两轮真机反馈——
@@ -49,7 +50,7 @@ Widget _host(List<PendingAttachment> atts, {void Function(String)? onRetry}) =>
 const kTestPhoneW = 360.0;
 
 void main() {
-  testWidgets('8 个文件 chip：单行 chip+限高滚动（≤336）', (tester) async {
+  testWidgets('10 个文件 chip：单行 chip+限高滚动（≤336）', (tester) async {
     await tester.pumpWidget(
       _host([for (var i = 0; i < kMaxChatAttachments; i++) _file('$i')]),
     );
@@ -100,5 +101,19 @@ void main() {
       find.byKey(const ValueKey('pending-attachment-retry-bad')),
     );
     expect(retried, isTrue);
+  });
+
+  test('数量上限对齐官方桌面 4.2.0 与官方手机 Web 端：10', () {
+    expect(kMaxChatAttachments, 10);
+  });
+
+  test('达到上限的两句提示都有英文，不会把 10 写死回旧值', () {
+    L10n.setTestLocale('en-US');
+    addTearDown(() => L10n.setTestLocale('zh-CN'));
+    expect(tr('最多 $kMaxChatAttachments 个附件'), 'Up to 10 attachments');
+    expect(
+      tr('附件超过 $kMaxChatAttachments 个，请先移除多余附件'),
+      'More than 10 attachments. Remove the extra ones first.',
+    );
   });
 }

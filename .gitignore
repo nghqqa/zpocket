@@ -7,4 +7,6 @@ local.properties
 *.p12
 .dart_tool/
 build/
-tools/logs/real-font-review/
+# 测试采集产物（app/test 里的真字体截图默认落在仓库根 tools/logs/，
+# 不是 app/tools/logs——公开读者本地跑完测试再全量 add 不应带上截图）
+/tools/logs/

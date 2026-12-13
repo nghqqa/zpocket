@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import '../transport/companion_client.dart';
 import '../transport/conversation.dart';
 import '../transport/project_tree.dart';
@@ -8,6 +10,14 @@ import '../transport/relay_client.dart';
 import '../transport/z_transport.dart';
 import 'conversation_registry.dart';
 import 'task_catalog.dart';
+
+/// 按工作区键打开被桌面拒绝（目标工作区不在当前桌面窗口中）后的升级
+/// 开法：带 project intent 重开一次——桌面现场导航到该项目工作区，不受
+/// 「必须在当前窗口可用列表」限制（官方 buildWorkspaceBridge 的 intent 分支）。
+typedef WorkspaceIntentFallback = ({
+  Future<BridgeSession> Function() open,
+  Map<String, dynamic> Function(Map<String, dynamic> bridge) workspaceFromBridge,
+});
 
 /// 工作区桥与打开生命周期：bootstrap、切换、原意图重驱动、si 降级/复活。
 /// relay client 与整栈 suspend/resume 仍由 ComputerStack 持有。
@@ -74,6 +84,25 @@ class WorkspaceController {
   bool _redriveInFlight = false;
   Timer? _redriveTimer;
   int _switchEpoch = 0;
+
+  /// 原意图重驱动节奏：首次立即，随后 3s×[_fastRedriveAttempts]，再降
+  /// 30s 慢档持续保底（桌面关着几小时再开也能自愈，不设上限）。
+  static const int _fastRedriveAttempts = 10;
+  static const Duration _fastRedriveDelay = Duration(seconds: 3);
+  static const Duration _slowRedriveDelay = Duration(seconds: 30);
+
+  /// 测试缝：置为非 null 时记录每次调度的重驱动延迟（生产恒 null 零开销）。
+  @visibleForTesting
+  List<Duration>? debugRedriveDelays;
+
+  /// 按已尝试次数取下一次重驱动延迟。确定性拒绝（目标工作区不在当前
+  /// 桌面窗口）后直接进慢档：同一条请求快档连打不会变好，只留低频保底
+  /// ——桌面窗口点开该工作区后下一次慢档即自愈。
+  Duration _redriveDelayFor(int attempt) => switch (attempt) {
+    0 => Duration.zero,
+    > _fastRedriveAttempts => _slowRedriveDelay,
+    _ => _fastRedriveDelay,
+  };
 
   BridgeSession? get bridge => _bridge;
   set bridge(BridgeSession? value) => _bridge = value;
@@ -142,11 +171,8 @@ class WorkspaceController {
     if (client == null || client.relay.state != RelayState.paired) return;
     final action = _lastOpenAction;
     if (action == null) return;
-    final delay = _redriveAttempt == 0
-        ? Duration.zero
-        : (_redriveAttempt <= 10
-              ? const Duration(seconds: 3)
-              : const Duration(seconds: 30));
+    final delay = _redriveDelayFor(_redriveAttempt);
+    debugRedriveDelays?.add(delay);
     _redriveTimer = Timer(delay, () {
       _redriveTimer = null;
       if (_disposedProvider() || _bridge != null || workspaceOpening) {
@@ -343,20 +369,60 @@ class WorkspaceController {
       client,
       isGone: isGone,
       logKey: key,
-      openWithRetry: () async {
-        try {
-          return await client.openBridge(key, timeout: const Duration(seconds: 60));
-        } catch (e) {
-          _onLog('[workspace] bridge open retry ($key): $e');
-          await Future<void>.delayed(const Duration(seconds: 2));
-          // 二次重试前验 isGone：陈旧切换对旧键的
-          // 重开会被桌面拒绝，其迟到失败经外层 catch 污染新切换的错误
-          // 横幅；作废即弃（外层 catch 的 isGone 守卫收尾）。
-          if (isGone()) throw StateError('switch superseded');
-          return client.openBridge(key, timeout: const Duration(seconds: 60));
-        }
-      },
+      openWithRetry: () => _openBridgeWithRetry(
+        isGone,
+        key,
+        () => client.openBridge(key, timeout: const Duration(seconds: 60)),
+      ),
+      intentFallback: _projectIntentFallbackFor(client, key),
     );
+  }
+
+  /// 按工作区键查可用的 project intent 升级开法。null=没有项目认领该目录
+  /// （如默认对话工作区），无从升级。
+  WorkspaceIntentFallback? _projectIntentFallbackFor(
+    CompanionClient client,
+    String key,
+  ) {
+    final project = projectOwningWorkspaceKey(_taskCatalog.projects, key);
+    if (project == null) return null;
+    final intent = projectIntentOf(project);
+    final placeholder = primaryRootOf(project) ?? 'project-navigation';
+    final name = '${project['name'] ?? ''}'.trim();
+    return (
+      open: () => client.openBridge(
+        placeholder,
+        project: intent,
+        timeout: const Duration(seconds: 60),
+      ),
+      // 真实工作区以 ready 桥载荷为准（请求键只是占位，官方 web 同款语义）。
+      workspaceFromBridge: (bridge) => workspaceFromBridgePayload(
+        bridge,
+        label: name,
+      ),
+    );
+  }
+
+  /// bridge-open 的统一重试壳：失败等 2s 重发一次（瞬时抖动）。确定性
+  /// 拒绝（目标工作区不在当前桌面窗口，见 [isWorkspaceNotInDesktopWindowError]）
+  /// 不重发——同一条请求不会变好，直接抛给 [openActiveWorkspace] 走意图
+  /// 升级或慢档保底。
+  Future<BridgeSession> _openBridgeWithRetry(
+    bool Function() isGone,
+    String logLabel,
+    Future<BridgeSession> Function() open,
+  ) async {
+    try {
+      return await open();
+    } catch (e) {
+      if (isWorkspaceNotInDesktopWindowError(e)) rethrow;
+      _onLog('[workspace] bridge open retry ($logLabel): $e');
+      await Future<void>.delayed(const Duration(seconds: 2));
+      // 二次重试前验 isGone：陈旧切换对旧键的重开会被桌面
+      // 拒绝，其迟到失败经外层 catch 污染新切换的错误横幅；作废即弃。
+      if (isGone()) throw StateError('switch superseded');
+      return open();
+    }
   }
 
   Future<void> switchToProject(
@@ -438,24 +504,15 @@ class WorkspaceController {
       client,
       isGone: isGone,
       logKey: 'project:$id',
-      openWithRetry: () async {
-        try {
-          return await client.openBridge(
-            placeholderKey,
-            project: intent,
-            timeout: const Duration(seconds: 60),
-          );
-        } catch (e) {
-          _onLog('[workspace] project bridge open retry ($id): $e');
-          await Future<void>.delayed(const Duration(seconds: 2));
-          if (isGone()) throw StateError('switch superseded'); // 同款
-          return client.openBridge(
-            placeholderKey,
-            project: intent,
-            timeout: const Duration(seconds: 60),
-          );
-        }
-      },
+      openWithRetry: () => _openBridgeWithRetry(
+        isGone,
+        'project:$id',
+        () => client.openBridge(
+          placeholderKey,
+          project: intent,
+          timeout: const Duration(seconds: 60),
+        ),
+      ),
       workspaceFromBridge: (bridge) =>
           workspaceFromBridgePayload(bridge, label: name),
     );
@@ -554,26 +611,16 @@ class WorkspaceController {
       client,
       isGone: isGone,
       logKey: 'task:$taskId',
-      openWithRetry: () async {
-        try {
-          return await client.openBridge(
-            key,
-            taskId: taskId,
-            taskHostId: hostId,
-            timeout: const Duration(seconds: 60),
-          );
-        } catch (e) {
-          _onLog('[workspace] task bridge open retry ($taskId): $e');
-          await Future<void>.delayed(const Duration(seconds: 2));
-          if (isGone()) throw StateError('switch superseded'); // 同款
-          return client.openBridge(
-            key,
-            taskId: taskId,
-            taskHostId: hostId,
-            timeout: const Duration(seconds: 60),
-          );
-        }
-      },
+      openWithRetry: () => _openBridgeWithRetry(
+        isGone,
+        'task:$taskId',
+        () => client.openBridge(
+          key,
+          taskId: taskId,
+          taskHostId: hostId,
+          timeout: const Duration(seconds: 60),
+        ),
+      ),
       workspaceFromBridge: (bridge) =>
           workspaceFromBridgePayload(bridge, label: label),
     );
@@ -591,6 +638,29 @@ class WorkspaceController {
   /// 或 close 负责自己的收尾。
   int _openingGeneration = 0;
 
+  /// 开桥；按路径被桌面以「目标工作区不在当前桌面窗口中」拒绝且备有
+  /// 意图升级开法时，立即带意图重开一次。返回（桥，是否走了升级）。
+  Future<(BridgeSession, bool)> _openWorkspaceBridge({
+    required Future<BridgeSession> Function() openWithRetry,
+    required WorkspaceIntentFallback? intentFallback,
+    required bool Function() isGone,
+    required String logKey,
+  }) async {
+    try {
+      return (await openWithRetry(), false);
+    } on Object catch (e) {
+      final fallback = intentFallback;
+      if (fallback == null || !isWorkspaceNotInDesktopWindowError(e)) rethrow;
+      // 陈旧切换不升级：作废的开场照旧抛给调用方，由其 isGone 守卫弃权。
+      if (isGone()) rethrow;
+      _onLog(
+        '[workspace] open rejected (workspace not in desktop window), '
+        'reopening with intent: $logKey',
+      );
+      return (await fallback.open(), true);
+    }
+  }
+
   Future<void> openActiveWorkspace(
     CompanionClient client, {
     required bool Function() isGone,
@@ -598,6 +668,7 @@ class WorkspaceController {
     required Future<BridgeSession> Function() openWithRetry,
     Map<String, dynamic> Function(Map<String, dynamic> bridge)?
     workspaceFromBridge,
+    WorkspaceIntentFallback? intentFallback,
   }) async {
     final myGeneration = ++_openingGeneration;
     bool openingStillMine() => _openingGeneration == myGeneration;
@@ -610,7 +681,12 @@ class WorkspaceController {
     // close/重试成功，60s 周期空转）。
     Timer? myRetryTimer;
     try {
-      final bridge = await openWithRetry();
+      final (bridge, viaIntent) = await _openWorkspaceBridge(
+        openWithRetry: openWithRetry,
+        intentFallback: intentFallback,
+        isGone: isGone,
+        logKey: logKey,
+      );
       if (isGone()) {
         // isGone 早退必须复位 workspaceOpening：
         // 此前只有成功/失败两路复位，早退残留 true 会永久封死
@@ -623,6 +699,13 @@ class WorkspaceController {
         return;
       }
       _bridge = bridge;
+      // 升级开法成功：请求键只是占位，真实工作区按 ready 桥载荷重建
+      // （载荷缺路径时保留原请求键——官方 ready 桥必带 workspacePath，
+      // 这里只是防御：升级不该因载荷形状回退成失败）。
+      if (viaIntent && intentFallback != null) {
+        final resolved = intentFallback.workspaceFromBridge(bridge.bridge);
+        if (workspaceKeyOf(resolved) != null) activeWorkspace = resolved;
+      }
       if (workspaceFromBridge != null) {
         activeWorkspace = workspaceFromBridge(bridge.bridge);
       }
@@ -700,7 +783,7 @@ class WorkspaceController {
           _siRetryTimer = null;
         }
         await sub.dispose();
-        // （批2）：陈旧 open 已落位 _bridge/_conv——isGone 早退
+        // 陈旧 open 已落位 _bridge/_conv——isGone 早退
         // 必须按身份收尾，否则旧桥泄漏且 _conv 指向陈旧 transport（后续新
         // 订阅可能挂到旧桥）。身份判等防误清新 open 已落位的桥。
         if (identical(_bridge, bridge)) {
@@ -747,6 +830,13 @@ class WorkspaceController {
       // 原始异常串只进日志（上方 _onLog）；横幅走人话档（
       workspaceError = _workspaceOpenErrorMessage(e);
       _onNotify();
+      if (isWorkspaceNotInDesktopWindowError(e)) {
+        // 确定性拒绝：同一条请求快档连打不会变好——直接进 30s 慢档保底
+        // （桌面窗口点开该工作区后下一次慢档即自愈；手动重试不受影响）。
+        if (_redriveAttempt <= _fastRedriveAttempts) {
+          _redriveAttempt = _fastRedriveAttempts + 1;
+        }
+      }
       maybeScheduleWorkspaceRedrive();
     }
   }
@@ -760,6 +850,11 @@ class WorkspaceController {
     }
     if (isRuntimeUnavailableError(e)) {
       return '打开工作区失败：桌面端运行时未就绪，稍后会自动重试';
+    }
+    // 确定性拒绝（目标工作区不在当前桌面窗口）：说清去哪儿解决——
+    // 通用「桌面端拒绝了打开请求」让用户只会反复重试。
+    if (isWorkspaceNotInDesktopWindowError(e)) {
+      return workspaceGoneDegradedMessage;
     }
     if ('$e'.contains('workspace-bridge-error') ||
         '$e'.contains('ChannelRpcError')) {

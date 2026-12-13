@@ -159,7 +159,7 @@ class _HookApp extends AppState {
 
 
 void main() {
-  testWidgets('F1：开关=纯本地选择（toggle 命令零调用）+ 取消勾选改变信任集',
+  testWidgets('开关=纯本地选择（toggle 命令零调用）+ 取消勾选改变信任集',
       (tester) async {
     tester.view.physicalSize = const Size(375, 806);
     tester.view.devicePixelRatio = 1.0;
@@ -245,7 +245,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('F1：respond 业务拒绝（ACK failed）不 pop+人话提示',
+  testWidgets('respond 业务拒绝（ACK failed）不 pop+人话提示',
       (tester) async {
     tester.view.physicalSize = const Size(375, 806);
     tester.view.devicePixelRatio = 1.0;
@@ -280,7 +280,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('F1：hook 与提问共存——提问卡不被吞+hook 入口在场',
+  testWidgets('hook 与提问共存——提问卡不被吞+hook 入口在场',
       (tester) async {
     tester.view.physicalSize = const Size(375, 806);
     tester.view.devicePixelRatio = 1.0;

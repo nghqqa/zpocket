@@ -10,6 +10,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'test_network_policy.dart';
+
 const _kRepo = 'nghqqa/zpocket';
 
 /// ZPocket 自建更新清单（文件下载同期，2026-11-13）：HTTPS 静态
@@ -37,6 +39,8 @@ typedef UpdateLatencyProbe = Future<int?> Function(String url);
 
 /// 默认探测：GET 首包+关闭计时，2 秒超时=不可达。
 Future<int?> defaultUpdateLatencyProbe(String url) async {
+  // 测试环境默认传输不访问非回环地址（生产环境恒放行）：按不可达计。
+  if (!directOriginAllowedByDefault(Uri.parse(url))) return null;
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
   final sw = Stopwatch()..start();
   try {
@@ -204,6 +208,18 @@ Future<UpdateInfo> fetchLatestRelease({
   String updateSource = kUpdateSourceAuto,
   UpdateLatencyProbe? probe,
 }) async {
+  // 测试环境默认传输不访问非回环地址（生产环境恒放行）。守卫先于测速
+  // 与任何请求——auto 档的 RTT 探测本身就会建连。两条通道的基址都未
+  // 指向回环时按网络不可达处理。
+  final apiAllowed = directOriginAllowedByDefault(
+    Uri.parse(debugUpdateApiBaseOverride ?? 'https://api.github.com'),
+  );
+  final manifestAllowed = directOriginAllowedByDefault(
+    Uri.parse(debugManifestUrlOverride ?? kUpdateManifestUrl),
+  );
+  if (!apiAllowed && !manifestAllowed) {
+    throw const UpdateCheckException('network-disabled');
+  }
   final resolved = await resolveUpdateSource(
     debugUpdateSourceOverride ?? updateSource,
     probe: probe,
@@ -218,6 +234,10 @@ Future<UpdateInfo> fetchLatestRelease({
 /// GitHub Releases 通道（海外快；资产 digest 由 GitHub 官方提供）。
 Future<UpdateInfo> _fetchGitHubLatest() async {
   final base = debugUpdateApiBaseOverride ?? 'https://api.github.com';
+  // 测试环境默认传输不访问非回环地址：未覆盖基址时按网络不可达处理。
+  if (!directOriginAllowedByDefault(Uri.parse(base))) {
+    throw const UpdateCheckException('network-disabled');
+  }
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
   try {
     final req = await client
@@ -249,6 +269,10 @@ Future<UpdateInfo> _fetchGitHubLatest() async {
 
 /// 自建清单拉取（kUpdateManifestUrl）。同一超时分层。
 Future<UpdateInfo> _fetchManifest(String url) async {
+  // 自建清单通道同款守卫：测试环境未覆盖清单 URL 时不打生产域名。
+  if (!directOriginAllowedByDefault(Uri.parse(url))) {
+    throw const UpdateCheckException('network-disabled');
+  }
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
   try {
     final req = await client

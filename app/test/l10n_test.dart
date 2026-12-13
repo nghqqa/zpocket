@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zpocket/core/l10n.dart';
 import 'package:zpocket/app.dart';
 import 'package:zpocket/core/localized_text.dart';
+import 'package:zpocket/ui/coding_plan_reset.dart';
 
 void main() {
   tearDown(L10n.resetForTest);
@@ -99,7 +100,7 @@ void main() {
 
   // ── （51 路审查 l10n 大扫除）回归锚点 ──
   // 每组修复抽代表串钉住，防后续批次再漏登记词表。
-  test('批C组1：任务主页/中心/归档（L1）', () {
+  test('任务主页/中心/归档（L1）', () {
     L10n.setTestLocale('en-US');
     // 连接横幅与搜索分区头（带括号计数 pattern）。
     expect(tr('凭据已失效（桌面可能刷新了二维码）'),
@@ -115,7 +116,7 @@ void main() {
         'This will delete 12 archived tasks (this cannot be undone). Continue?');
   });
 
-  test('批C组1：归档相对时间占位递归（P1 P2-2 最小修法）', () {
+  test('归档相对时间占位递归（P1 P2-2 最小修法）', () {
     L10n.setTestLocale('en-US');
     // 调用方（archived_tasks_page）在拼接前先 tr 时间片段，整串再走
     // custom pattern——两步合起来必须产出全英文。
@@ -123,7 +124,7 @@ void main() {
     expect(tr(composed), 'Archived 3 days ago');
   });
 
-  test('批C组1：版本行三段前缀（P1-1）与设置/账号族（M3）', () {
+  test('版本行三段前缀（P1-1）与设置/账号族（M3）', () {
     L10n.setTestLocale('en-US');
     expect(tr('本机 ') + '0.1.0-abc' + tr(' · 桌面端 ') + '3.16.3',
         'Local 0.1.0-abc · Desktop 3.16.3');
@@ -137,7 +138,7 @@ void main() {
         'Connection failed: TimeoutException\n(ZCode must be running on the desktop)');
   });
 
-  test('批C组1：消息渲染/输入链/弹层杂项（B2/D2/O1/O2/C1）', () {
+  test('消息渲染/输入链/弹层杂项（B2/D2/O1/O2/C1）', () {
     L10n.setTestLocale('en-US');
     expect(tr('等待中'), 'Waiting');
     expect(tr('终端 · 4 个命令，1 个失败'), 'Terminal · 4 commands, 1 failed');
@@ -151,7 +152,7 @@ void main() {
     expect(tr('2 个子代理'), '2 subagents');
   });
 
-  test('批C组1：重置礼包徽标与 FGS 常驻通知（N1/Q1）', () {
+  test('重置礼包徽标与 FGS 常驻通知（N1/Q1）', () {
     L10n.setTestLocale('en-US');
     // 徽标（单机会）：倒计时片段预译后整串 pattern。
     final badge = '1 次重置额度 · 剩余 ${tr('2 小时 3 分')}';
@@ -162,7 +163,76 @@ void main() {
     expect(tr('无任务运行'), 'No tasks running');
   });
 
-  test('批C组1：长句 pattern 抽查（分支确认/回滚弹窗/排队省略行）', () {
+  test('重置额度：失败原因、到期提示与确认文案有英文', () {
+    L10n.setTestLocale('en-US');
+    expect(
+      tr('服务端拒绝了本次重置，请下拉刷新额度后重试；仍失败请在电脑端确认套餐登录状态'),
+      'The server rejected this reset. Pull to refresh your quota and try again; if it still fails, check the plan sign-in on the desktop',
+    );
+    expect(tr('重置机会已过期，已更新额度状态'),
+        'This reset credit has expired. Quota status updated');
+    expect(tr('电脑端未登录编程套餐账号，请先在电脑端登录后重试'),
+        'The desktop app is not signed in to a Coding Plan account. Sign in on the desktop first, then try again');
+    expect(tr('重置额度？'), 'Reset quota?');
+    expect(tr('将核销一次重置机会，把 5 小时窗口额度恢复满额。'),
+        'This uses one reset credit to restore the 5-hour quota in full.');
+  });
+
+  test('重置额度：确认框整句标题、在飞文案与对账拦下的原因有英文', () {
+    L10n.setTestLocale('en-US');
+    expect(tr('重置本周额度？'), 'Reset weekly quota?');
+    expect(tr('重置 5 小时额度？'), 'Reset 5-hour quota?');
+    // 说明句里的窗口名先译再拼，整句不留中文。
+    expect(tr('将消耗 1 次重置机会，立即重置${tr('本周额度')}的已用额度。'),
+        'This uses 1 reset credit to restore the weekly quota in full.');
+    expect(tr('将消耗 1 次重置机会，立即重置${tr('5 小时额度')}的已用额度。'),
+        'This uses 1 reset credit to restore the 5-hour quota in full.');
+    expect(tr('重置中…'), 'Resetting…');
+    // 弹层行副标题：单复数分开，不出现「credit(s)」。
+    expect(tr('1 次 · 最快 ${tr('2 小时 4 分')}后过期'),
+        '1 reset credit · expires in 2h 4m');
+    expect(tr('2 次 · 最快 ${tr('2 小时 4 分')}后过期'),
+        '2 reset credits · first one expires in 2h 4m');
+    expect(tr('0 次'), 'No reset credits');
+    expect(tr(resetUseHintInFlight),
+        'The previous reset is still in progress. Please wait');
+    expect(tr(resetUseHintUnconfirmed),
+        'Unable to confirm the result of the previous reset. Try again later');
+    expect(tr(resetUseHintDone),
+        'The previous reset already went through. No need to repeat it');
+    expect(tr(resetUseHintExhausted),
+        'The reset credits are used up or expired. Quota status updated');
+    expect(tr('重置机会已过期，当前没有可用的重置机会'),
+        'This reset credit has expired. No reset credits are available right now');
+  });
+
+  test('工作区打开失败的人话档有英文', () {
+    L10n.setTestLocale('en-US');
+    expect(
+      tr('电脑端窗口里没有打开这个工作区：请在电脑上点开它，或切换到其他工作区'),
+      "This workspace isn't open in the desktop window. Open it on your "
+      'computer, or switch to another workspace.',
+    );
+    expect(
+      tr('打开工作区超时：电脑未及时响应，请确认电脑端 ZCode 正在运行后重试'),
+      'Opening the workspace timed out: the computer did not respond in time. '
+      'Make sure ZCode is running on the computer, then try again.',
+    );
+    expect(
+      tr('打开工作区失败：桌面端运行时未就绪，稍后会自动重试'),
+      'Failed to open the workspace: the desktop runtime is not ready yet. '
+      'It will retry automatically.',
+    );
+    expect(
+      tr('打开工作区失败：桌面端拒绝了打开请求，请稍后重试或切换工作区'),
+      'Failed to open the workspace: the desktop rejected the request. '
+      'Try again later or switch to another workspace.',
+    );
+    expect(tr('打开工作区失败：连接异常，请重试'),
+        'Failed to open the workspace: connection problem. Try again.');
+  });
+
+  test('长句 pattern 抽查（分支确认/回滚弹窗/排队省略行）', () {
     L10n.setTestLocale('en-US');
     expect(
         tr('该工作区有 2 个运行中任务。切分支对整个工作区全局生效（官方语义），运行中的会话也会受影响。确定切换到「feature/x」？'),

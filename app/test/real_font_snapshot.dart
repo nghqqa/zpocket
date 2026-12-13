@@ -53,7 +53,15 @@ Future<void> loadRealFonts() async {
     if (sdk != null && sdk.isNotEmpty)
       '$sdk/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
   ]);
+  final mono = _readFirst(const [
+    'C:/Windows/Fonts/consola.ttf',
+    'C:/Windows/Fonts/lucon.ttf',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
+    '/System/Library/Fonts/Menlo.ttc',
+  ]);
   await (FontLoader(realFontFamily)..addFont(Future.value(cjk))).load();
+  // 同步注册 monospace 真字体（回退 cjk），防止等宽路径/文件名/计数退化成 Ahem 豆腐块。
+  await (FontLoader('monospace')..addFont(Future.value(mono ?? cjk))).load();
   if (icons != null) {
     await (FontLoader('MaterialIcons')..addFont(Future.value(icons))).load();
   }

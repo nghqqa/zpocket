@@ -96,7 +96,7 @@
               android:resource="@xml/shortcuts"/>
         </activity>
         <!-- 审批提醒前台服务（默认关，设置页开启）：常驻状态通知+连接保活。
-类型用 specialUse 而非 dataSync（开源前审查 /）：
+类型用 specialUse 而非 dataSync（开源前审查）：
              Android 14+ 对 dataSync 型有每 24h 累计 6h 的运行硬限（Android
              15+ 超限后 startForeground 直接失败），本服务的职责恰是过夜
              常连保活收审批通知，在 dataSync 限额下确定性失效；且连接保活

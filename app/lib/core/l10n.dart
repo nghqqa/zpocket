@@ -208,6 +208,22 @@ String tr(String source) {
   return result;
 }
 
+/// 英文用半角、中文用全角括号包裹 [inner]。源码里直接写 `X（Y）` 时，内层先经
+/// [tr] 译成英文、外层已无 CJK，[tr] 对外层早退，英文界面会残留全角括号。
+String l10nParens(String inner) =>
+    L10n.resolvedLocale == 'en-US' ? ' ($inner)' : '（$inner）';
+
+/// 文件名等用户内容的并列分隔：英文「, 」、中文顿号。不能在 [tr] 里全局替换
+/// 顿号——用户文件名自身可能含顿号。
+String l10nJoinNames(Iterable<String> names) =>
+    L10n.resolvedLocale == 'en-US' ? names.join(', ') : names.join('、');
+
+/// 文件改动「已撤销」胶囊的用词：官方词表为 Undone。词表里 '已撤销' → Revoked
+/// 服务于工作区钩子审查页的信任状态语境（custom 先查会盖住官方词条），故文件
+/// 胶囊经此直取，两处语境互不影响。
+String fileRewindUndoneLabel() =>
+    L10n.resolvedLocale == 'en-US' ? 'Undone' : '已撤销';
+
 String _resolveEn(String source) {
   final custom = _customEn[source];
   if (custom != null) return custom;

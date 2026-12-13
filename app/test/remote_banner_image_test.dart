@@ -6,8 +6,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zpocket/core/remote_banner_image.dart';
 
-/// 投放图取回管线（marketing-claim-review-1，审查④高5：此前零直接
-/// 测试）。loopback HTTP 全覆盖：哈希对/错、超限、缓存命中、损坏缓存
+/// 投放图取回管线。loopback HTTP 全覆盖：哈希对/错、超限、缓存命中、损坏缓存
 /// 重下、逐跳 URL 策略（默认 https-only；重定向降级逐跳拦截）、缓存键
 /// 净化（路径穿越）、兄弟清理。URL 策略经构造缝注入 loopback 放行
 /// （默认策略=生产 https-only 亦有独立断言）。

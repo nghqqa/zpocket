@@ -1,4 +1,4 @@
-// 验收#2 红绿：状态环/额度卡跟随套餐切换。
+// 状态环/额度卡跟随套餐切换。
 // 修前现象：挂起选中与发送后额度卡都显示旧套餐（个人订阅）——
 // _toggleUsageCard 的 _entCache==null 门槛 + _refresh 只在卡开时清缓存，
 // 卡关期间的档位变化完全不感知。修后：快照记录所属档位，档位变化即作废。
@@ -18,7 +18,7 @@ void main() {
     });
 
     test('当前会话个人套餐：即使全局有 start-plan 会话也不串档', () {
-      // 验收#2 语义修正：老实现扫全局，A 会话切了 Start Plan
+      // 老实现扫全局，A 会话切了 Start Plan
       // 会让 B 会话（个人套餐）的额度卡也显示 Start Plan 数据。
       expect(
         inferEntPlanKind(
@@ -66,12 +66,23 @@ void main() {
   });
 
   group('缓存档位失效口径', () {
-    // 档位字符串比对即失效判据（_toggleUsageCard 用
-    // _entCachePlanKind != _entPlanKind()）。锁定两档值域，防止
-    // 未来档位枚举改动悄悄破坏失效逻辑。
-    test('两档值域稳定', () {
-      const kinds = {'start-plan', 'individual-coding-plan'};
+    // 套餐（provider id＝家族＋档位）比对即失效判据（_toggleUsageCard 用
+    // _entCacheProviderId != _entProviderId）。锁定档位值域，防止未来档位
+    // 枚举改动悄悄破坏失效逻辑。
+    test('档位值域稳定', () {
+      const kinds = {'start-plan',
+        'individual-coding-plan',
+        'team-coding-plan',
+      };
       expect(kinds.contains(inferEntPlanKind()), isTrue);
+      expect(
+        kinds.contains(
+          inferEntPlanKind(
+            currentProvider: 'account:bigmodel-team-coding-plan',
+          ),
+        ),
+        isTrue,
+      );
       expect(
         kinds.contains(
           inferEntPlanKind(currentProvider: 'account:bigmodel-start-plan'),

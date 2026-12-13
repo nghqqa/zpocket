@@ -230,7 +230,7 @@ class _ArtifactShareDialogState extends State<ArtifactShareDialog> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      // 同 update ②M2：系统返回键=取消，下载不得转后台。
+      // 同更新流程：系统返回键=取消，下载不得转后台。
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         // 系统返回键=取消并立即关（A-：错误态原先返回键是死的）。
