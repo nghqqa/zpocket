@@ -114,7 +114,7 @@
       }
       const heroVer = document.getElementById('hero-version-text');
       const heroBtn = document.getElementById('hero-download-btn');
-      if (heroVer) heroVer.textContent = `v${RELEASE_DATA.version} · 兼容 ZCode 4.2.0`;
+      if (heroVer) heroVer.textContent = `v${RELEASE_DATA.version} · 兼容 ZCode 4.2.1`;
       if (heroBtn && RELEASE_DATA.assets['arm64-v8a']) {
         heroBtn.href = RELEASE_DATA.assets['arm64-v8a'].url;
       }

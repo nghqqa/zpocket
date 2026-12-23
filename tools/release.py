@@ -15,8 +15,16 @@
 #
 # 发版收尾三件套（缺一国内用户就收不到更新）：
 #   1. scp dist/updates/* root@159.75.42.106:/home/nghqqa.cn/updates/
-#   2. git push origin main --tags   （GitHub Release 用 gh release create）
-#   3. git push gitee main --tags    （国内源码镜像 gitee.com/nghqqa/zpocket）
+#   2. git push origin main vX.Y.Z   （只推这一个 tag）
+#   3. git push gitee main vX.Y.Z    （国内源码镜像 gitee.com/nghqqa/zpocket）
+#      GitHub Release：gh release create vX.Y.Z --repo nghqqa/zpocket
+#      --notes-file <正文> <APK×3> <SHA256SUMS.txt>
+#
+# 不要用 --tags：本地混有 `git fetch upstream --tags` 带进来的上游标签
+# （指向上游作者的提交），--tags 会把它们一起推到本仓库。
+# 对外上传（自建通道、官网、Release 的校验文件）用版本库字节：
+# `git show HEAD:<path> > tmp/<name>` 再传——工作区是 CRLF、版本库是 LF，
+# 直接传工作区文件会让服务器与版本库的哈希对不上。
 
 import argparse
 import datetime
