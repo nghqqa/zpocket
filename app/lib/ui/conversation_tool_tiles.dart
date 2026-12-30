@@ -7,6 +7,7 @@ import '../core/payload_guard.dart';
 import '../core/theme.dart';
 import '../state/app_state_scope.dart';
 import 'conversation_message_cells.dart';
+import 'conversation_status_capsules.dart' show TodoProgressBar;
 import 'inline_diff_preview.dart';
 import 'markdown_view.dart';
 import 'motion.dart';
@@ -125,6 +126,16 @@ class TodoTileState extends State<TodoTile> {
                   color: context.colors.foregroundSubtlest,
                 ),
               ],
+            ),
+            // 完成进度条（桌面端 4.2.3「待办任务显示完成进度」）：收起态也
+            // 常驻，扫一眼就知道清单推进到哪。
+            Padding(
+              padding: const EdgeInsets.only(left: 22, top: 3),
+              child: TodoProgressBar(
+                key: ValueKey('todo-tile-progress-${widget._rowId}'),
+                completed: completed,
+                total: todos.length,
+              ),
             ),
             if (_open)
               Padding(

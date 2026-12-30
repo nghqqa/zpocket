@@ -263,6 +263,39 @@ class PlanItemRow extends StatelessWidget {
   }
 }
 
+/// 待办完成进度条（桌面端 4.2.3「待办任务显示完成进度」的手机版）。细条
+/// 与工具行进度条同款样式：进行中用品牌色，全部完成换成成功色；总数为 0
+/// 时不占位（空清单不出零刻度的空条）。
+class TodoProgressBar extends StatelessWidget {
+  final int completed;
+  final int total;
+
+  const TodoProgressBar({super.key, required this.completed, required this.total});
+
+  double get progress =>
+      total <= 0 ? 0 : (completed / total).clamp(0.0, 1.0);
+
+  @override
+  Widget build(BuildContext context) {
+    if (total <= 0) return const SizedBox.shrink();
+    final done = completed >= total;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(2),
+      child: SizedBox(
+        height: 3,
+        child: LinearProgressIndicator(
+          value: progress,
+          minHeight: 3,
+          color: done ? context.colors.success : context.colors.brandAccent,
+          backgroundColor: context.colors.foregroundSubtlest.withValues(
+            alpha: AppAlpha.faint,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class PlanItemsList extends StatefulWidget {
   final List<TodoItemProjection> items;
   final bool shrinkWrap;
@@ -409,13 +442,34 @@ Future<void> showTodoStatusSheet(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    tr('计划清单'),
-                    style: TextStyle(
-                      fontSize: AppType.uiBase,
-                      fontWeight: FontWeight.w600,
-                      color: sheetContext.colors.foreground,
-                    ),
+                  Row(
+                    children: [
+                      Text(
+                        tr('计划清单'),
+                        style: TextStyle(
+                          fontSize: AppType.uiBase,
+                          fontWeight: FontWeight.w600,
+                          color: sheetContext.colors.foreground,
+                        ),
+                      ),
+                      const Spacer(),
+                      // 完成计数 + 进度条（桌面端 4.2.3）：清单开着时随
+                      // 快照实时推进。
+                      Text(
+                        '${projection.completedCount}/${projection.totalCount}',
+                        key: const ValueKey('todo-sheet-progress'),
+                        style: TextStyle(
+                          fontSize: AppType.uiSm,
+                          color: sheetContext.colors.foregroundSubtle,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  TodoProgressBar(
+                    key: const ValueKey('todo-sheet-progress-bar'),
+                    completed: projection.completedCount,
+                    total: projection.totalCount,
                   ),
                   const SizedBox(height: 8),
                   Flexible(

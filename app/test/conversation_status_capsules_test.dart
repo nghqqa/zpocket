@@ -385,6 +385,50 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Todo 清单弹层带完成计数与进度条，并随快照推进', (tester) async {
+    final app = await _pumpPage(tester);
+    await tester.tap(find.byKey(const ValueKey('todo-capsule')));
+    await _pumpFrames(tester, 8);
+
+    // 计数文本挂在自定义 Text 组件上——按键向下找文本，不做类型转换。
+    Finder count(String s) => find.descendant(
+      of: find.byKey(const ValueKey('todo-sheet-progress')),
+      matching: find.text(s),
+    );
+    double progress() => tester
+        .widget<TodoProgressBar>(find.byKey(const ValueKey('todo-sheet-progress-bar')))
+        .progress;
+    // 默认清单：当前项进行中 + 下一项待办 → 0/2。
+    expect(count('0/2'), findsOneWidget);
+    expect(progress(), 0);
+
+    final items = app.liveState.snapshot!['plan']['items'] as List;
+    (items[0] as Map)['status'] = 'completed';
+    app.liveState.notifyListeners();
+    await _pumpFrames(tester, 4);
+    expect(count('1/2'), findsOneWidget);
+    expect(progress(), 0.5);
+
+    (items[1] as Map)['status'] = 'completed';
+    app.liveState.notifyListeners();
+    await _pumpFrames(tester, 4);
+    expect(count('2/2'), findsOneWidget);
+    expect(progress(), 1, reason: '全部完成 → 进度条满格');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TodoProgressBar：总数为 0 不占位，比例夹在 0..1', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(body: TodoProgressBar(completed: 3, total: 0)),
+      ),
+    );
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(const TodoProgressBar(completed: 5, total: 4).progress, 1);
+    expect(const TodoProgressBar(completed: -1, total: 4).progress, 0);
+  });
+
   testWidgets('Goal 副标题区分 active／verifying／verified 与空首轮', (
     tester,
   ) async {
@@ -802,6 +846,13 @@ void main() {
     expect(find.byType(TodoTile), findsOneWidget);
     expect(find.textContaining('当前任务'), findsOneWidget);
     expect(find.text('1/2'), findsOneWidget);
+    expect(
+      tester
+          .widget<TodoProgressBar>(find.byKey(const ValueKey('todo-tile-progress-1')))
+          .progress,
+      0.5,
+      reason: '收起态也常驻完成进度条（桌面端 4.2.3 对位）',
+    );
     await tester.tap(find.byType(TodoTile));
     await tester.pump();
     expect(find.text('已完成任务'), findsOneWidget);
