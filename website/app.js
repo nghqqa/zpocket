@@ -1,26 +1,26 @@
 (() => {
   const RELEASE_DATA = {
-    version: '1.10.0',
+    version: '1.11.0',
     notes:
-      '上游同步与 ZCode 4.2.0 适配：完整输入侧状态区；Agent 回复里的 PDF 可点开预览；文本与 PDF 附件应用内预览，预览页可保存到手机；加油包余量与会话提醒（需桌面 4.2.0）；额度重置更稳，重试不再多扣机会；打开会话变慢与工作区切换修复。',
+      'ZPocket 自研功能：置顶与归档可撤销；个人套餐额度提示可「不再提示」；待办清单新增完成进度条；上传代码与 Office 文件时类型识别更准确。已实测兼容 ZCode 桌面端 4.2.3。',
     assets: {
       'arm64-v8a': {
-        name: 'zpocket-1.10.0-arm64-v8a.apk',
+        name: 'zpocket-1.11.0-arm64-v8a.apk',
         size: '33.5 MB',
-        url: 'https://nghqqa.cn/updates/zpocket-1.10.0-arm64-v8a.apk',
-        sha256: '281eea07d11c328d5f272f959c7e79141d22343ebfb65cd5a825801c70634da3',
+        url: 'https://nghqqa.cn/updates/zpocket-1.11.0-arm64-v8a.apk',
+        sha256: '919d8f3e86f01f0413ae0aa3e2ed23ad23342f18edfee5bb3522f33ff3d42956',
       },
       'armeabi-v7a': {
-        name: 'zpocket-1.10.0-armeabi-v7a.apk',
+        name: 'zpocket-1.11.0-armeabi-v7a.apk',
         size: '30.3 MB',
-        url: 'https://nghqqa.cn/updates/zpocket-1.10.0-armeabi-v7a.apk',
-        sha256: '86111b17b117e0f33c8638eb667c9f6cf4f155fe00754a4fdda7a7c014349785',
+        url: 'https://nghqqa.cn/updates/zpocket-1.11.0-armeabi-v7a.apk',
+        sha256: 'f7f9876e0fff51107450ba231186402370810d3ebc8f9bb5d5edad76badb7698',
       },
       'x86_64': {
-        name: 'zpocket-1.10.0-x86_64.apk',
+        name: 'zpocket-1.11.0-x86_64.apk',
         size: '36.0 MB',
-        url: 'https://nghqqa.cn/updates/zpocket-1.10.0-x86_64.apk',
-        sha256: 'b08024e8ec64646d57d884eda9ff507924313b5943839941bf00b8d856d89e2f',
+        url: 'https://nghqqa.cn/updates/zpocket-1.11.0-x86_64.apk',
+        sha256: 'b96832574029558e1cf600afb15283c5b4c13268786171d0adc61bb1b2d954b0',
       },
     },
   };

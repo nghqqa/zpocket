@@ -45,7 +45,7 @@
       </nav>
       <div class="nav-actions">
         <a href="https://github.com/nghqqa/zpocket/blob/main/CHANGELOG.md" target="_blank" rel="noopener" class="btn btn-ghost">Markdown 原文</a>
-        <a href="index.html#download" class="btn btn-primary btn-sm">下载 v1.10.0</a>
+        <a href="index.html#download" class="btn btn-primary btn-sm">下载 v1.11.0</a>
       </div>
     </div>
   </header>
@@ -53,7 +53,8 @@
   <main class="container guide-layout">
     <aside class="guide-toc" aria-label="版本目录">
       <div class="toc-title">版本索引</div>
-      <a href="#v1.10.0" class="toc-latest"><span>v1.10.0</span><span class="toc-pill">最新</span></a>
+      <a href="#v1.11.0" class="toc-latest"><span>v1.11.0</span><span class="toc-pill">最新</span></a>
+      <a href="#v1.10.0">v1.10.0 · 4.2.0 适配与附件预览</a>
       <a href="#v1.9.0">v1.9.0 · 连线图与福利中心</a>
       <a href="#v1.8.2">v1.8.2 · 高刷与流畅度</a>
       <a href="#v1.8.1">v1.8.1 · 质量加固</a>
@@ -72,7 +73,7 @@
 
     <article class="guide-content">
       <div class="guide-header">
-        <span class="eyebrow">CHANGELOG · v1.10.0</span>
+        <span class="eyebrow">CHANGELOG · v1.11.0</span>
         <h1>ZPocket 更新日志</h1>
         <p>记录所有面向用户的功能演进、性能优化与缺陷修复。版本号遵循 SemVer，构建码为 <code>YYYYMMDDNN</code>。</p>
         <div class="cl-filters" role="group" aria-label="按阶段筛选版本">
@@ -83,12 +84,38 @@
         </div>
       </div>
 
+      <!-- v1.11.0 -->
+      <section id="v1.11.0" class="guide-section cl-card cl-card-latest" data-era="independent">
+        <div class="cl-head">
+          <div class="cl-title-wrap">
+            <h2 class="cl-ver">v1.11.0</h2>
+            <span class="cl-badge cl-badge-latest">LATEST</span>
+            <span class="cl-date">2026-12-30</span>
+          </div>
+          <a href="https://github.com/nghqqa/zpocket/releases/tag/v1.11.0" target="_blank" rel="noopener" class="cl-rel-link">GitHub Release ↗</a>
+        </div>
+        <p class="cl-summary">ZPocket 自研功能版：把桌面端 4.1.1–4.2.3 新增的几项体验带到手机端。远控协议相对 4.2.0 没有变化，已实测兼容 ZCode 桌面端 4.2.3。</p>
+        <div class="cl-group">
+          <span class="cl-tag cl-tag-added">新增 Added</span>
+          <ul>
+            <li><strong>置顶与归档可撤销</strong>：任务主页长按菜单和会话菜单里的置顶、取消置顶、归档，成功后都可以在提示条上点「撤销」撤回。任务主页长按菜单的归档此前已支持撤销，本次补齐其余三处；撤销置顶会把原值设回去，撤销归档后任务卡片立即回到列表。</li>
+            <li><strong>个人套餐额度提示条「不再提示」</strong>：额度不足的提示条关闭后，在本额度周期内不再出现——重进页面、重启都有效。换了额度周期、换了账号，或状态升级（从「偏低」变成「耗尽」）时会重新提醒；关闭后的提示条上可随时点「撤销」恢复。</li>
+            <li><strong>待办完成进度</strong>：「计划清单」弹层标题行新增完成计数与进度条，清单开着时随任务推进实时更新；时间线里的待办卡在收起状态也常驻一根进度条。</li>
+          </ul>
+        </div>
+        <div class="cl-group">
+          <span class="cl-tag cl-tag-changed">变更 Changed</span>
+          <ul>
+            <li><strong>附件类型声明更准确</strong>：上传代码、配置文件和 Office 文档（docx、xlsx、xlsm、pptx）时，按官方白名单声明类型，桌面端能准确识别。任意二进制文件照常可以上传，单文件 20MB、每次 10 个的上限不变。</li>
+          </ul>
+        </div>
+      </section>
+
       <!-- v1.10.0 -->
-      <section id="v1.10.0" class="guide-section cl-card cl-card-latest" data-era="upstream">
+      <section id="v1.10.0" class="guide-section cl-card" data-era="upstream">
         <div class="cl-head">
           <div class="cl-title-wrap">
             <h2 class="cl-ver">v1.10.0</h2>
-            <span class="cl-badge cl-badge-latest">LATEST</span>
             <span class="cl-date">2026-12-13</span>
           </div>
           <a href="https://github.com/nghqqa/zpocket/releases/tag/v1.10.0" target="_blank" rel="noopener" class="cl-rel-link">GitHub Release ↗</a>

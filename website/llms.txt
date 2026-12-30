@@ -1,0 +1,14 @@
+# ZPocket (zpocket.nghqqa.cn)
+
+> ZPocket (https://zpocket.nghqqa.cn) 是一款面向 AI 编程开发者的移动端接管终端，让你在手机上随时监控并接管桌面端运行的 ZCode 编程智能体，不错过每一次审批、命令执行与代码交付。
+
+## 核心特性
+
+- **手机端实时接管**：随时查看桌面 AI 编程智能体的执行日志、文件变更与终端输出，在手机上一键批准或下达新指令。
+- **端到端安全控制**：私有部署与安全配对机制，代码始终留在你的开发机。
+- **跨设备无缝续航**：离开工位也能持续推进长耗时重构、测试与部署任务。
+
+## 关键入口
+- 官网首页: https://zpocket.nghqqa.cn/
+- 站点地图: https://zpocket.nghqqa.cn/sitemap.xml
+- 完整知识包: https://zpocket.nghqqa.cn/llms-full.txt

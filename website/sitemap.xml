@@ -1,15 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>https://zpocket.nghqqa.cn/</loc>
-    <lastmod>2026-12-30</lastmod>
-  </url>
-  <url>
-    <loc>https://zpocket.nghqqa.cn/guide.html</loc>
-    <lastmod>2026-12-13</lastmod>
-  </url>
-  <url>
-    <loc>https://zpocket.nghqqa.cn/changelog.html</loc>
-    <lastmod>2026-12-13</lastmod>
-  </url>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url><loc>https://zpocket.nghqqa.cn/</loc><lastmod>2026-12-30</lastmod><changefreq>weekly</changefreq><priority>1.0</priority><xhtml:link rel="alternate" hreflang="zh-CN" href="https://zpocket.nghqqa.cn/" /><xhtml:link rel="alternate" hreflang="en" href="https://zpocket.nghqqa.cn/en/" /><xhtml:link rel="alternate" hreflang="x-default" href="https://zpocket.nghqqa.cn/" /></url>
+  <url><loc>https://zpocket.nghqqa.cn/guide.html</loc><lastmod>2026-12-30</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://zpocket.nghqqa.cn/changelog.html</loc><lastmod>2026-12-30</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://zpocket.nghqqa.cn/en/</loc><lastmod>2026-12-29</lastmod><changefreq>weekly</changefreq><priority>0.95</priority><xhtml:link rel="alternate" hreflang="zh-CN" href="https://zpocket.nghqqa.cn/" /><xhtml:link rel="alternate" hreflang="en" href="https://zpocket.nghqqa.cn/en/" /><xhtml:link rel="alternate" hreflang="x-default" href="https://zpocket.nghqqa.cn/" /></url>
+  <url><loc>https://zpocket.nghqqa.cn/guides/mobile-agent-takeover/</loc><lastmod>2026-12-29</lastmod><changefreq>weekly</changefreq><priority>0.85</priority></url>
+  <url><loc>https://zpocket.nghqqa.cn/guides/remote-approval-security/</loc><lastmod>2026-12-29</lastmod><changefreq>weekly</changefreq><priority>0.85</priority></url>
+  <url><loc>https://zpocket.nghqqa.cn/guides/faq/</loc><lastmod>2026-12-29</lastmod><changefreq>weekly</changefreq><priority>0.85</priority></url>
+  <url><loc>https://zpocket.nghqqa.cn/en/mobile-ai-coding-workflow/</loc><lastmod>2026-12-29</lastmod><changefreq>weekly</changefreq><priority>0.85</priority></url>
+  <url><loc>https://zpocket.nghqqa.cn/en/security-architecture/</loc><lastmod>2026-12-29</lastmod><changefreq>weekly</changefreq><priority>0.85</priority></url>
+  <url><loc>https://zpocket.nghqqa.cn/en/vs-ssh-terminal/</loc><lastmod>2026-12-29</lastmod><changefreq>weekly</changefreq><priority>0.85</priority></url>
+  <url><loc>https://zpocket.nghqqa.cn/guides/vs-mobile-ssh/</loc><lastmod>2026-12-29</lastmod><changefreq>weekly</changefreq><priority>0.85</priority></url>
+  <url><loc>https://zpocket.nghqqa.cn/guides/long-running-refactor/</loc><lastmod>2026-12-29</lastmod><changefreq>weekly</changefreq><priority>0.85</priority></url>
+  <url><loc>https://zpocket.nghqqa.cn/en/faq/</loc><lastmod>2026-12-29</lastmod><changefreq>weekly</changefreq><priority>0.85</priority></url>
 </urlset>

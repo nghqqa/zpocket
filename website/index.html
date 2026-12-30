@@ -42,6 +42,11 @@
     }
   }
   </script>
+  <link rel="alternate" hreflang="zh-CN" href="https://zpocket.nghqqa.cn/" />
+  <link rel="alternate" hreflang="en" href="https://zpocket.nghqqa.cn/en/" />
+  <link rel="alternate" hreflang="x-default" href="https://zpocket.nghqqa.cn/" />
+  <script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Organization", "name": "NGHQQA", "url": "https://www.nghqqa.cn/"}, {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "ZPocket 支持在手机上接管哪些编程智能体操作？", "acceptedAnswer": {"@type": "Answer", "text": "支持实时查看桌面 ZCode 编程智能体的执行日志与变更 Diff，并在手机端审批命令或继续发送指令。"}}]}]}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "Organization", "name": "ZPocket (NGHQQA)", "url": "https://zpocket.nghqqa.cn/", "email": "mailto:hi@nghqqa.cn", "contactPoint": [{"@type": "ContactPoint", "contactType": "customer support", "email": "hi@nghqqa.cn", "url": "https://github.com/nghqqa/zpocket/issues", "availableLanguage": ["Chinese", "English"]}], "sameAs": ["https://github.com/nghqqa/zpocket/issues", "https://www.nghqqa.cn/"]}</script>
 </head>
 <body>
   <div class="bg-glow" aria-hidden="true"></div>
@@ -63,7 +68,7 @@
       </nav>
       <div class="nav-actions">
         <a href="https://github.com/nghqqa/zpocket" target="_blank" rel="noopener" class="btn btn-ghost">GitHub</a>
-        <a href="#download" class="btn btn-primary btn-sm">下载 v1.10.0</a>
+        <a href="#download" class="btn btn-primary btn-sm">下载 v1.11.0</a>
       </div>
     </div>
   </header>
@@ -74,18 +79,18 @@
         <div class="hero-copy">
           <div class="version-pill">
             <span class="dot"></span>
-            <span id="hero-version-text">v1.10.0 · 兼容 ZCode 4.2.3</span>
+            <span id="hero-version-text">v1.11.0 · 兼容 ZCode 4.2.3</span>
           </div>
           <h1>在手机上，接管你的<br><span class="accent">ZCode 编程智能体</span></h1>
           <p class="hero-desc">
             桌面端的 Agent 正在执行任务，但人不在电脑前？ZPocket 将多电脑任务汇总、账号连线管理、通知栏快捷审批与带批注拒绝、工作区文件浏览、首页用量速览、福利中心与折叠屏横屏双栏体验搬进手机。
           </p>
           <div class="hero-cta">
-            <a id="hero-download-btn" href="https://nghqqa.cn/updates/zpocket-1.10.0-arm64-v8a.apk" class="btn btn-primary btn-lg">
+            <a id="hero-download-btn" href="https://nghqqa.cn/updates/zpocket-1.11.0-arm64-v8a.apk" class="btn btn-primary btn-lg">
               <span>下载 Android APK</span>
-              <span class="btn-sub">arm64-v8a · 32.9 MB</span>
+              <span class="btn-sub">arm64-v8a · 33.5 MB</span>
             </a>
-            <a href="https://github.com/nghqqa/zpocket/releases/tag/v1.10.0" target="_blank" rel="noopener" class="btn btn-outline btn-lg">
+            <a href="https://github.com/nghqqa/zpocket/releases/tag/v1.11.0" target="_blank" rel="noopener" class="btn btn-outline btn-lg">
               查看 Release 说明
             </a>
           </div>
@@ -104,7 +109,7 @@
             <img id="hero-preview-img" src="assets/screenshots/conversation-dark.png" alt="ZPocket 会话与审批界面">
           </div>
           <div class="hero-float-card">
-            <span class="float-badge">v1.10.0</span>
+            <span class="float-badge">v1.11.0</span>
             <div>
               <strong>多电脑汇总 · 通知栏审批</strong>
               <p>不解锁直批权限，多台在线电脑一屏接管</p>
@@ -143,7 +148,7 @@
           <article class="card">
             <div class="card-badge">ZCode 4.2 兼容</div>
             <h3>桌面 4.2.0 适配与完整状态区</h3>
-            <p>对齐 ZCode 桌面端 4.2.0（兼容 3.18.0–4.2.3）：输入侧状态胶囊区、文本与 PDF 附件应用内预览（预览页可保存到手机）、Agent 回复里的 PDF 可点开、加油包余量提醒；同时保留多电脑首页汇总、连线图、用量速览、上下文下钻与子代理逐条停止。</p>
+            <p>对齐 ZCode 桌面端 4.2.0（兼容 3.18.0–4.2.3）：输入侧状态胶囊区、文本与 PDF 附件应用内预览（预览页可保存到手机）、Agent 回复里的 PDF 可点开、加油包余量提醒、待办完成进度条；置顶与归档可一键撤销，个人套餐额度提示可「不再提示」；同时保留多电脑首页汇总、连线图、用量速览、上下文下钻与子代理逐条停止。</p>
           </article>
 
           <article class="card bento-wide">
@@ -234,8 +239,8 @@
           <div class="download-head">
             <div>
               <span class="eyebrow">RELEASE DOWNLOAD</span>
-              <h2>下载 ZPocket <span id="dl-version">v1.10.0</span></h2>
-              <p id="dl-notes" class="dl-notes">上游同步与 ZCode 4.0/4.1 兼容：新增同账号多电脑首页汇总、账号与电脑连线图、福利中心与手机端直领、首页用量速览（含 5 小时额度重置与外部额度查询）、已保存工作流一键启动；修复会话页重置入口、电脑换账号自动接续、系统小窗白屏与 GitHub 更新源地址</p>
+              <h2>下载 ZPocket <span id="dl-version">v1.11.0</span></h2>
+              <p id="dl-notes" class="dl-notes">ZPocket 自研功能：置顶与归档可撤销；个人套餐额度提示可「不再提示」；待办清单新增完成进度条；上传代码与 Office 文件时类型识别更准确。已实测兼容 ZCode 桌面端 4.2.3。</p>
             </div>
             <div class="abi-tabs" role="tablist" aria-label="选择 CPU 架构">
               <button class="abi-btn active" data-abi="arm64-v8a" role="tab" aria-selected="true">arm64-v8a（推荐）</button>
@@ -248,7 +253,7 @@
             <div class="dl-info">
               <div class="dl-row">
                 <span class="dl-label">安装包文件</span>
-                <code id="dl-filename">zpocket-1.10.0-arm64-v8a.apk (33.5 MB)</code>
+                <code id="dl-filename">zpocket-1.11.0-arm64-v8a.apk (33.5 MB)</code>
               </div>
               <div class="dl-row">
                 <span class="dl-label">系统要求</span>
@@ -257,17 +262,17 @@
               <div class="dl-row">
                 <span class="dl-label">SHA-256</span>
                 <div class="sha-wrap">
-                  <code id="dl-sha">281eea07d11c328d5f272f959c7e79141d22343ebfb65cd5a825801c70634da3</code>
+                  <code id="dl-sha">919d8f3e86f01f0413ae0aa3e2ed23ad23342f18edfee5bb3522f33ff3d42956</code>
                   <button id="copy-sha-btn" class="copy-btn" type="button">复制</button>
                 </div>
               </div>
             </div>
 
             <div class="dl-actions">
-              <a id="dl-primary-url" href="https://nghqqa.cn/updates/zpocket-1.10.0-arm64-v8a.apk" class="btn btn-primary btn-lg">
+              <a id="dl-primary-url" href="https://nghqqa.cn/updates/zpocket-1.11.0-arm64-v8a.apk" class="btn btn-primary btn-lg">
                 高速通道下载（自有服务器）
               </a>
-              <a id="dl-github-url" href="https://github.com/nghqqa/zpocket/releases/download/v1.10.0/zpocket-1.10.0-arm64-v8a.apk" target="_blank" rel="noopener" class="btn btn-outline">
+              <a id="dl-github-url" href="https://github.com/nghqqa/zpocket/releases/download/v1.11.0/zpocket-1.11.0-arm64-v8a.apk" target="_blank" rel="noopener" class="btn btn-outline">
                 GitHub Releases 备用下载
               </a>
             </div>
