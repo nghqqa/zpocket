@@ -3995,6 +3995,26 @@ class _ConversationPageState extends State<ConversationPage> {
     void snack(String t) => messenger.showSnackBar(
       SnackBar(content: Text(t), duration: const Duration(seconds: 2)),
     );
+    // 可撤销的成功提示（桌面端 4.1.1/4.2.x「会话操作支持撤销」对位）：带
+    // action 的 SnackBar 在本 SDK 默认永不过期（snack_bar.dart:303），
+    // 显式 persist:false + 4s。撤销失败只提示原因，不吞掉。
+    void snackWithUndo(String t, Future<dynamic> Function() undo) =>
+        messenger.showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text(t),
+            duration: const Duration(seconds: 4),
+            persist: false,
+            action: SnackBarAction(
+              label: tr('撤销'),
+              onPressed: () => undo().catchError(
+                (Object e) => messenger.showSnackBar(
+                  SnackBar(content: Text('撤销失败：$e')),
+                ),
+              ),
+            ),
+          ),
+        );
     try {
       switch (action) {
         // workflowRuns 菜单槽位已撤销（早前批次：入口提升到顶栏）。
@@ -4049,7 +4069,11 @@ class _ConversationPageState extends State<ConversationPage> {
         case 'pin':
           final pinned = _currentTaskPinned(app);
           await app.setTaskPinned(sessionId, !pinned);
-          snack(pinned ? '已取消置顶' : '已置顶');
+          // 可撤销：setTaskPinned 是设置布尔而非切换，撤销=把原值设回去。
+          snackWithUndo(
+            pinned ? '已取消置顶' : '已置顶',
+            () => app.setTaskPinned(sessionId, pinned),
+          );
           break;
         case 'unread':
           await app.markTaskUnread(sessionId, unread: true);
@@ -4057,7 +4081,9 @@ class _ConversationPageState extends State<ConversationPage> {
           break;
         case 'archive':
           await app.archiveTask(sessionId);
-          snack('已归档');
+          // 可撤销：unarchiveTask 成功后会清本地墓碑，任务卡片立即回到
+          // 列表。提示在页面退出前发出（messenger 已在 await 之前取好）。
+          snackWithUndo('已归档', () => app.unarchiveTask(sessionId));
           if (mounted) Navigator.of(context).maybePop();
           break;
         case 'copyId':

@@ -3922,10 +3922,33 @@ void _showTaskActions(
                 title: Text(entry.pinned ? '取消置顶' : '置顶'),
                 onTap: () {
                   Navigator.of(sheetContext).pop();
-                  run(
-                    () => app.setTaskPinned(entry.sessionId, !entry.pinned),
-                    '置顶操作失败',
-                  );
+                  final wasPinned = entry.pinned;
+                  // 置顶/取消置顶可撤销（桌面端 4.1.1/4.2.x「会话操作支持
+                  // 撤销」对位）：setTaskPinned 是设置布尔而非切换，撤销=
+                  // 把原值设回去。成功提示与撤销入口等 RPC 真成功后再给
+                  //（与同菜单的归档同走 run）。
+                  run(() async {
+                    await app.setTaskPinned(entry.sessionId, !wasPinned);
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        behavior: SnackBarBehavior.floating,
+                        content: Text(wasPinned ? '已取消置顶' : '已置顶'),
+                        duration: const Duration(seconds: 4),
+                        persist: false,
+                        action: SnackBarAction(
+                          label: tr('撤销'),
+                          onPressed: () => run(
+                            () => app.setTaskPinned(
+                              entry.sessionId,
+                              wasPinned,
+                            ),
+                            '撤销失败',
+                          ),
+                        ),
+                      ),
+                    );
+                  }, '置顶操作失败');
                 },
               ),
               // （WR 对齐）：桌面 TaskActionMenu 同款三项。

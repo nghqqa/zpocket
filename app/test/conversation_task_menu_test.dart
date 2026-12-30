@@ -42,6 +42,8 @@ class _MenuApp extends AppState {
   bool pinned = false;
   int pinCalls = 0;
   bool? lastPinned;
+  int archiveCalls = 0;
+  int unarchiveCalls = 0;
 
   @override
   bool get loaded => true;
@@ -50,6 +52,16 @@ class _MenuApp extends AppState {
       {Object? seedCacheEntry}) async {
     sub.seed();
     return sub;
+  }
+
+  @override
+  Future<dynamic> archiveTask(String taskId) async {
+    archiveCalls++;
+  }
+
+  @override
+  Future<dynamic> unarchiveTask(String taskId) async {
+    unarchiveCalls++;
   }
 
   @override
@@ -100,5 +112,66 @@ void main() {
 
     await openMenu();
     expect(find.text('取消置顶'), findsOneWidget);
+  });
+
+  testWidgets('会话菜单：置顶与归档成功后可撤销（桌面端 4.x 会话操作撤销对位）',
+      (tester) async {
+    final app = _MenuApp();
+    await tester.pumpWidget(
+      AppStateScope(
+        app: app,
+        child: const MaterialApp(
+          home: ConversationPage(sessionId: 't1', title: '示例任务'),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    Future<void> openMenu() async {
+      await tester.tap(find.byKey(const ValueKey('task-menu')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    // 提示条入场走完计时器才启动；到点后还有一段退场动画。
+    Future<void> waitSnackBarOut() async {
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    // 置顶 → 提示条带「撤销」→ 撤销把原值设回去。
+    await openMenu();
+    await tester.tap(find.text('置顶'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(app.pinCalls, 1);
+    final pinnedBar = tester.widget<SnackBar>(
+      find.ancestor(of: find.text('已置顶'), matching: find.byType(SnackBar)),
+    );
+    expect(
+      pinnedBar.persist,
+      isFalse,
+      reason: '带 action 的 SnackBar 默认永不过期，必须显式关掉',
+    );
+    await tester.tap(find.text('撤销'));
+    await tester.pump();
+    expect(app.pinCalls, 2);
+    expect(app.lastPinned, isFalse, reason: '撤销 = 设回原值，不是再切换一次');
+    expect(app.pinned, isFalse);
+    await waitSnackBarOut();
+
+    // 归档 → 提示条带「撤销」→ 撤销走取消归档。
+    await openMenu();
+    await tester.tap(find.text('归档'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(app.archiveCalls, 1);
+    expect(find.text('已归档'), findsOneWidget);
+    await tester.tap(find.text('撤销'));
+    await tester.pump();
+    expect(app.unarchiveCalls, 1);
+    expect(tester.takeException(), isNull);
   });
 }

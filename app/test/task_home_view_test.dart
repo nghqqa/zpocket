@@ -466,6 +466,37 @@ void main() {
     );
   });
 
+  testWidgets('置顶成功提示带「撤销」，撤销把原值设回去', (tester) async {
+    await _narrow(tester);
+    final app = _HomeApp()..tasks = rows();
+    await tester.pumpWidget(_host(app));
+    await tester.pump();
+
+    await tester.longPress(find.byKey(const ValueKey('cross-task-card-t1')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('置顶'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(app.pinCalls, 1);
+    expect(
+      app.tasks.firstWhere((t) => t['taskId'] == 't1')['pinned'],
+      isTrue,
+    );
+    expect(find.text('已置顶'), findsOneWidget);
+
+    await tester.tap(find.text('撤销'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(app.pinCalls, 2);
+    expect(
+      app.tasks.firstWhere((t) => t['taskId'] == 't1')['pinned'],
+      isFalse,
+      reason: '撤销 = 设回原值，任务回到未置顶',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('剩余超过 5 条时同时提供再显示与全部展开', (tester) async {
     await _narrow(tester);
     final app = _HomeApp()
