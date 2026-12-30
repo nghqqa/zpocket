@@ -2068,26 +2068,7 @@ class _ConversationPageState extends State<ConversationPage> {
     xfile: x,
   );
 
-  static String _mimeOfExtension(String ext) => switch (ext.toLowerCase()) {
-    'png' => 'image/png',
-    'jpg' || 'jpeg' => 'image/jpeg',
-    'gif' => 'image/gif',
-    'webp' => 'image/webp',
-    'bmp' => 'image/bmp',
-    'heic' => 'image/heic',
-    'mp4' => 'video/mp4',
-    'mov' => 'video/quicktime',
-    'webm' => 'video/webm',
-    'pdf' => 'application/pdf',
-    'txt' || 'md' || 'log' => 'text/plain',
-    'json' => 'application/json',
-    'csv' => 'text/csv',
-    'html' || 'htm' => 'text/html',
-    'zip' => 'application/zip',
-    _ => 'application/octet-stream',
-  };
-
-  /// 添加宫格「附件文件」：系统选择器多选 + 官方边界（8 个/单文件 20MB/
+  /// 添加宫格「附件文件」：系统选择器多选 + 官方边界（10 个/单文件 20MB/
   /// 无类型限制）。部分厂商机型压缩路径有崩溃前科（ 批调研），依赖
   /// 默认 compressionQuality=0 不压缩。
   /// 语音输入（2026-10-20 交互定稿）：面板内预览可编辑（含整理结果
@@ -2197,7 +2178,7 @@ class _ConversationPageState extends State<ConversationPage> {
         PendingAttachment(
           id: 'att-${DateTime.now().microsecondsSinceEpoch}-$_pendingAttsLen',
           fileName: f.name,
-          mime: _mimeOfExtension(f.extension ?? ''),
+          mime: attachmentMimeOfExtension(f.extension ?? ''),
           bytes: bytes,
         ),
       );

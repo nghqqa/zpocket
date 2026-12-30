@@ -57,6 +57,66 @@ class PendingAttachment {
 const int kMaxChatAttachments = 10;
 const int kAttachmentMaxBytes = 20 * 1024 * 1024;
 
+/// 按扩展名推附件 MIME（上传时声明给桌面端）。纯扩展名查表，不读文件头；
+/// 表外一律 `application/octet-stream`（任意二进制都能上传，类型未知只是
+/// 声明为未知）。mime 只影响预览授权面，不影响能否上传。
+///
+/// 文本类与 Office 两组对齐官方白名单（media-preview.ts:33/78）：官方把
+/// 「App 里能不能点开」与「桌面端 attachment/read 放行哪些类型」做成同一份
+/// 名单，上传时按同一口径声明类型，桌面端才能按类型正确识别。代码文件
+/// 一律声明 `text/plain`——浏览器对 `.ts` 常误报 `video/mp2t`、`.tsx`
+/// 给空值，照搬浏览器判定会把源码当成视频或未知二进制。
+String attachmentMimeOfExtension(String ext) => switch (ext.toLowerCase()) {
+  'png' => 'image/png',
+  'jpg' || 'jpeg' => 'image/jpeg',
+  'gif' => 'image/gif',
+  'webp' => 'image/webp',
+  'bmp' => 'image/bmp',
+  'heic' => 'image/heic',
+  'mp4' => 'video/mp4',
+  'mov' => 'video/quicktime',
+  'webm' => 'video/webm',
+  'pdf' => 'application/pdf',
+  'txt' || 'md' || 'log' => 'text/plain',
+  // 官方 TEXT_LIKE_ATTACHMENT_EXTENSION 的其余部分（见文件头口径）。
+  'cjs' ||
+  'conf' ||
+  'cpp' ||
+  'cs' ||
+  'css' ||
+  'go' ||
+  'h' ||
+  'hpp' ||
+  'ini' ||
+  'java' ||
+  'js' ||
+  'jsx' ||
+  'mjs' ||
+  'py' ||
+  'rs' ||
+  'sh' ||
+  'sql' ||
+  'toml' ||
+  'ts' ||
+  'tsx' ||
+  'xml' ||
+  'yaml' ||
+  'yml' => 'text/plain',
+  'json' => 'application/json',
+  'csv' => 'text/csv',
+  'html' || 'htm' => 'text/html',
+  'zip' => 'application/zip',
+  // 官方 OFFICE_ATTACHMENT_EXTENSION（旧版 .doc/.ppt 不在白名单，保持未知）。
+  'docx' =>
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'xlsx' =>
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'xlsm' => 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  'pptx' =>
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  _ => 'application/octet-stream',
+};
+
 String humanBytes(int n) {
   if (n >= 1024 * 1024) return '${(n / 1024 / 1024).toStringAsFixed(1)} MB';
   if (n >= 1024) return '${(n / 1024).toStringAsFixed(0)} KB';
