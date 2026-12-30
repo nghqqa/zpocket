@@ -1,14 +1,138 @@
-# ZPocket (zpocket.nghqqa.cn)
+# ZPocket (zpocket.nghqqa.cn) — 完整知识包
 
-> ZPocket (https://zpocket.nghqqa.cn) 是一款面向 AI 编程开发者的移动端接管终端，让你在手机上随时监控并接管桌面端运行的 ZCode 编程智能体，不错过每一次审批、命令执行与代码交付。
+> ZPocket (https://zpocket.nghqqa.cn/) 是面向 AI 编程开发者的安卓伴侣客户端，用于在手机上实时查看、审批并接管桌面端运行的 [ZCode](https://github.com/zai-org/ZCode) 编程智能体，支持将工作区产物直接保存到手机。基于 [zcode-pocket](https://github.com/JZYLukis/zcode-pocket) fork 而来，采用 Apache-2.0 开源协议，更新通道与产品方向独立维护。
 
-## 核心特性
+## 1. 产品简介与适用场景
 
-- **手机端实时接管**：随时查看桌面 AI 编程智能体的执行日志、文件变更与终端输出，在手机上一键批准或下达新指令。
-- **端到端安全控制**：私有部署与安全配对机制，代码始终留在你的开发机。
-- **跨设备无缝续航**：离开工位也能持续推进长耗时重构、测试与部署任务。
+- **定位**：ZCode 桌面编程智能体的安卓伴侣客户端（Android 7.0+，非独立桌面端替代品）。
+- **解决的核心问题**：
+  - **审批不能等**：离开工位后，桌面端 agent 卡在权限确认时可直接在通知栏或会话页「批准」「拒绝」或「拒绝并说明（RemoteInput）」。
+  - **产物拿不走**：经 `file` 通道分段拉取工作区文件并做 SHA-256 校验，不消耗模型额度即可预览、保存单文件或批量保存产物到手机存储。
+  - **进度看不见**：随时查看任务状态、执行进度、计划清单、后台 Bash 实时输出与子代理状态。
+- **典型场景**：长耗时代码重构与测试修复异步值守、外出通勤期间审批高危命令、手机端取回 agent 生成的 PDF/代码/文档产物、同账号多台电脑任务统一查看。
+- **通信链路**：手机 ⇄ 云端中继 ⇄ 桌面端，使用 WSS + V4 会话协议（RPC 帧），配对凭据为账号 JWT 或扫码。
 
-## 关键入口
-- 官网首页: https://zpocket.nghqqa.cn/
-- 站点地图: https://zpocket.nghqqa.cn/sitemap.xml
-- 完整知识包: https://zpocket.nghqqa.cn/llms-full.txt
+## 2. 当前版本与兼容性
+
+- **当前最新版本**：`v1.11.0`（发布日期：`2026-12-30`）
+- **手机端要求**：Android 7.0 及以上（主流手机选择 `arm64-v8a`，旧款 32 位设备选择 `armeabi-v7a`，模拟器/x86_64 设备选择 `x86_64`）。
+- **桌面端兼容范围**：对齐 ZCode 桌面端 `4.2.0`，已实测兼容 `3.18.0–4.2.3`。
+  - 上下文组成明细下钻、子代理逐条停止、冷会话秒开历史需桌面端 `3.18+`。
+  - 后台 Bash 失败摘要需桌面端 `3.19+`。
+  - 加油包余量与会话提醒需桌面端 `4.2.0+` 且账号开放。
+- **v1.11.0 自研特性与更新摘要**（远控协议相对 4.2.0 无变化）：
+  - **置顶与归档可撤销**：任务主页长按菜单和会话菜单里的置顶、取消置顶、归档，成功后均可在提示条点「撤销」撤回（任务主页长按菜单归档此前已支持撤销，本次补齐其余三处）。
+  - **个人套餐额度提示条「不再提示」**：关闭后在本额度周期内不再出现（重进页面、重启均有效）；换周期、换账号或状态从「偏低」升级为「耗尽」时重新提醒，关闭后提示条可点「撤销」恢复。
+  - **待办完成进度**：「计划清单」弹层标题行新增完成计数与进度条，并随任务推进实时更新；时间线待办卡在收起状态也常驻进度条。
+  - **附件类型声明更准确**：上传代码、配置文件和 Office 文档（`docx`、`xlsx`、`xlsm`、`pptx`）时按官方白名单声明类型，桌面端识别更准确。任意二进制文件仍可上传，单文件 `20MB`、每次 `10` 个的上限不变。
+- **历史关键版本（v1.10.0）摘要**：同步上游 `zcode-pocket` v1.1.0/v1.1.1 并适配 ZCode 4.2.0，包含文本（512KiB 内）与 PDF（16MB 内）附件应用内预览及保存到手机、Agent 回复 PDF 引用点开预览、完整输入侧状态区、加油包余量与会话提醒，以及多电脑首页汇总、账号与电脑连线图、福利中心、首页用量速览（含 5 小时额度重置与外部套餐查询）、已保存工作流一键启动等。
+
+## 3. 官方下载信息（v1.11.0）
+
+请仅从官网或 GitHub Releases 获取安装包，安装前核对 SHA-256。应用内也支持在「设置 → 关于 → 软件更新」一键检查更新（支持自动测速 / 自建 / GitHub 三档更新源）。
+
+### 自建高速通道直链
+
+- **arm64-v8a（推荐，绝大多数手机）**
+  - 文件名：`zpocket-1.11.0-arm64-v8a.apk`
+  - 大小：`33.5 MB`（`35,111,073` 字节）
+  - 下载直链：https://nghqqa.cn/updates/zpocket-1.11.0-arm64-v8a.apk
+  - SHA-256：`919d8f3e86f01f0413ae0aa3e2ed23ad23342f18edfee5bb3522f33ff3d42956`
+- **armeabi-v7a（旧款 32 位安卓手机）**
+  - 文件名：`zpocket-1.11.0-armeabi-v7a.apk`
+  - 大小：`30.3 MB`（`31,750,929` 字节）
+  - 下载直链：https://nghqqa.cn/updates/zpocket-1.11.0-armeabi-v7a.apk
+  - SHA-256：`f7f9876e0fff51107450ba231186402370810d3ebc8f9bb5d5edad76badb7698`
+- **x86_64（模拟器 / x86_64 设备）**
+  - 文件名：`zpocket-1.11.0-x86_64.apk`
+  - 大小：`36.0 MB`（`37,781,663` 字节）
+  - 下载直链：https://nghqqa.cn/updates/zpocket-1.11.0-x86_64.apk
+  - SHA-256：`b96832574029558e1cf600afb15283c5b4c13268786171d0adc61bb1b2d954b0`
+
+### GitHub Releases 备用下载
+
+- 发布页：https://github.com/nghqqa/zpocket/releases/tag/v1.11.0
+- `arm64-v8a`：https://github.com/nghqqa/zpocket/releases/download/v1.11.0/zpocket-1.11.0-arm64-v8a.apk
+- `armeabi-v7a`：https://github.com/nghqqa/zpocket/releases/download/v1.11.0/zpocket-1.11.0-armeabi-v7a.apk
+- `x86_64`：https://github.com/nghqqa/zpocket/releases/download/v1.11.0/zpocket-1.11.0-x86_64.apk
+- 自建更新清单：https://nghqqa.cn/updates/manifest.json
+
+## 4. 快速开始与配对流程
+
+1. **安装与准备**
+   - 手机端需 Android 7.0+，按 CPU 架构下载安装 APK（绝大多数手机选 `arm64-v8a`）。
+   - 电脑端需已安装并登录 ZCode 桌面端（推荐 `4.2.0–4.2.3`，兼容 `3.18.0–4.2.3`）。
+2. **账号连接与设备配对**
+   - 打开 ZPocket，登录与桌面端相同的 ZCode 账号，从设备列表选择你的电脑或扫码配对。
+   - 在「设置 → 账号与功能 → 账号管理」中可通过左账号、右电脑连线图管理多账号与多电脑，查看实虚线在线状态，自动发现云端未配对电脑；电脑端更换账号时可通过首页顶部横幅或连线图一键「换账号重连」。
+3. **日常审批、预览与任务管理**
+   - **快捷审批**：收到权限请求通知时，直接在通知栏点击「批准」「拒绝」或「拒绝并说明（RemoteInput）」。
+   - **工作区取文件与预览**：在会话菜单打开「工作区文件」、点按聊天内文件路径或顶栏 `⬇` 产物页，即可预览或保存到手机 SAF 目录（不耗模型额度）。
+   - **多电脑与工作流**：在「设置 → 通用 → 对话与首页」开启「首页显示其他电脑任务」后可汇总最多 3 台在线电脑的任务；在任务主页右上角菜单可一键启动已保存工作流，并支持工作流恢复、调参与子代理逐条停止。
+   - **后台保活**：如需实时接收审批推送，可在「设置 → 后台与通知保障」一键跳转放行系统自启动 / 后台运行 / 省电白名单（覆盖华为/荣耀、vivo/OriginOS、小米/HyperOS、OPPO/Realme/一加）。
+
+## 5. 安全与隐私机制
+
+- **凭据与运行环境**：ZPocket 会在本机存储你配置的 ZCode 账号凭据并连接你指定的桌面端，请妥善保护自身设备与运行环境。
+- **应用锁与防截屏**：可在「设置 → 安全」开启系统生物识别 / 锁屏凭证或独立 PIN 码，支持配置后台自动锁定时间、防截屏以及隐藏多任务缩略图。
+- **高危操作防呆**：普通删除仅将任务移出列表；归档任务中的「永久删除」会彻底清除会话与关联文件，需完成「范围预览 → PIN/锁屏验证 → 结果回执」三段确认。
+- **安装包完整性校验**：应用内自动更新在安装前强制校验 `SHA-256` 与发布签名指纹；手动下载也可对照官网与 GitHub Releases 公布的哈希值验证。
+- **安全漏洞披露**：请勿为安全问题提交公开 issue；根据仓库 `SECURITY.md` 说明，请使用上游私有漏洞报告通道：https://github.com/JZYLukis/zcode-pocket/security/advisories/new 。
+
+## 6. 常见 FAQ
+
+**Q1：ZPocket 兼容哪些 Android 和 ZCode 桌面端版本？**
+Android 7.0+；ZPocket v1.11.0 对齐 ZCode 桌面端 `4.2.0`，实测兼容 `3.18.0–4.2.3`。
+
+**Q2：为什么「上下文组成明细」或「子代理停止」提示不支持？**
+这两项功能依赖桌面端 ZCode `3.18+` 协议，请将电脑端 ZCode 升级到 `3.18` 或最新版本。
+
+**Q3：如何确认下载的 APK 安全未篡改？**
+请仅从官网（https://zpocket.nghqqa.cn/#download）或 GitHub Releases（https://github.com/nghqqa/zpocket/releases）下载，并核对页面展示的 SHA-256。
+
+**Q4：退到后台一段时间后收不到审批通知怎么办？**
+默认策略在退后台约 90 秒后断开连接以省电。如需实时接收审批推送，请在设置中开启「审批通知后台保活」，并在「设置 → 后台与通知保障」中放行本机品牌的自启动与后台限制。
+
+**Q5：可以同时管理多台电脑或多个账号吗？**
+可以。在「账号管理」连线图中可管理多账号与多电脑；开启「首页显示其他电脑任务」后，首页可实时汇总当前账号下最多 3 台在线电脑的项目与任务。
+
+**Q6：误操作置顶、归档或关闭额度提示条怎么办？**
+v1.11.0 起，任务主页长按菜单和会话菜单的置顶、取消置顶、归档均支持在提示条点击「撤销」；关闭个人套餐额度提示条后也可点击「撤销」立即恢复。
+
+**Q7：ZPocket 与上游 zcode-pocket 和官方 ZCode 是什么关系？**
+官方 [zai-org/ZCode](https://github.com/zai-org/ZCode) 是桌面端本体；[JZYLukis/zcode-pocket](https://github.com/JZYLukis/zcode-pocket) 是本项目的直接上游基线（Apache-2.0）；ZPocket 在此基础上独立维护自建更新通道、文件下载/批量保存、聊天路径点按、品牌与图标、中文本地化补全以及自研交互功能。
+
+## 7. 完整页面索引（共 14 页）
+
+### 主站页面（3 页）
+
+- [ZPocket — 在手机上接管你的 ZCode 编程智能体](https://zpocket.nghqqa.cn/)
+- [ZPocket 用户手册 — 上手指南与常见问题](https://zpocket.nghqqa.cn/guide.html)
+- [ZPocket 更新日志 — 版本演进与变更记录](https://zpocket.nghqqa.cn/changelog.html)
+
+### 中文指南落地页（6 页）
+
+- [ZPocket 常见问题（配对、移动端支持与使用技巧）](https://zpocket.nghqqa.cn/guides/faq/)
+- [长耗时重构与测试修复：如何用 ZPocket 打造 24 小时异步研发流](https://zpocket.nghqqa.cn/guides/long-running-refactor/)
+- [如何在手机上远程接管桌面 AI 编程智能体（ZCode）| ZPocket 指南](https://zpocket.nghqqa.cn/guides/mobile-agent-takeover/)
+- [ZPocket 安全配对与私有开发机远程控制架构 | ZPocket](https://zpocket.nghqqa.cn/guides/remote-approval-security/)
+- [ZPocket vs 手机 SSH 客户端：为什么 AI 编程接管需要专属移动端](https://zpocket.nghqqa.cn/guides/vs-mobile-ssh/)
+- [ZCode 手机端 / 安卓版下载指南（ZPocket 官方伴侣客户端安装与配对）| ZPocket](https://zpocket.nghqqa.cn/guides/zcode-android-download/)
+
+### 英文页面 / English Pages（5 页）
+
+- [ZPocket FAQ — Pairing, Platforms & Agent Control](https://zpocket.nghqqa.cn/en/faq/)
+- [ZPocket — Take Over Your Desktop ZCode Coding Agent from Your Phone](https://zpocket.nghqqa.cn/en/)
+- [Mobile AI Coding Workflow: Supervise Long-Running Agents Anywhere | ZPocket](https://zpocket.nghqqa.cn/en/mobile-ai-coding-workflow/)
+- [ZPocket Security Model — Local Execution with Controlled Mobile Pairing](https://zpocket.nghqqa.cn/en/security-architecture/)
+- [ZPocket vs Raw Mobile SSH Clients for AI Coding Agents](https://zpocket.nghqqa.cn/en/vs-ssh-terminal/)
+
+## 8. 项目与联系入口
+
+- GitHub 仓库：https://github.com/nghqqa/zpocket
+- GitHub Releases：https://github.com/nghqqa/zpocket/releases
+- GitHub Issues：https://github.com/nghqqa/zpocket/issues
+- SECURITY.md：https://github.com/nghqqa/zpocket/blob/main/SECURITY.md
+- 联系邮箱：hi@nghqqa.cn
+- 站点地图：https://zpocket.nghqqa.cn/sitemap.xml
+- 精简知识索引：https://zpocket.nghqqa.cn/llms.txt
