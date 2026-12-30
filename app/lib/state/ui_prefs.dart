@@ -907,6 +907,18 @@ class UiPrefs extends ChangeNotifier {
     );
   }
 
+  /// 撤销一条「已展示 / 不再提示」记录（横幅关闭后点提示条上的「撤销」）。
+  /// 记录不存在时静默返回，不触发无谓的落盘。
+  Future<void> clearQuotaReminder(String key) async {
+    if (key.isEmpty || !_quotaReminders.containsKey(key)) return;
+    final next = Map<String, int>.from(_quotaReminders)..remove(key);
+    _quotaReminders = next;
+    await _persist(
+      _keyQuotaReminders,
+      jsonEncode(next),
+    );
+  }
+
   /// 项目排序（按电脑 sid 分桶；null=未自定义）。 ：
   /// 返回不可变视图（对齐同文件 homeCollapsedGroups 惯例，防内部列表
   /// 被调用方原地变更绕过持久化）。

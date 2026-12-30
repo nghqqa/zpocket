@@ -510,6 +510,7 @@ const _customEn = <String, String>{
   '未连接工作区': 'No workspace connected',
   '加载失败：未打开工作区': 'Failed to load: no workspace is open',
   '关闭额度提醒': 'Dismiss quota reminder',
+  '本额度周期内不再提示': 'No more reminders this quota period',
   '套餐额度剩余 8%（低额度提醒）': '8% of plan quota remaining (low quota warning)',
   '收起候选面板': 'Hide suggestions',
   '命令 · 能力': 'Command · Capability',

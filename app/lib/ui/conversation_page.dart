@@ -4234,6 +4234,43 @@ class _ConversationPageState extends State<ConversationPage> {
     _entLastAttemptAt = null;
   }
 
+  /// 关闭个人套餐额度横幅（对齐桌面端 4.2.3「额度不足提示条不再提示」）。
+  ///
+  /// 快照带有未来的额度窗口重置时间时，「不再提示」持久化到该窗口结束
+  /// ——换页面实例、重启都有效，换了额度窗口会重新出现；提示条带「撤销」，
+  /// 点了立即恢复横幅并清掉持久化记录。快照没有可用的重置时间时退回
+  /// 「仅本页实例内不再出现」，不落盘、不弹提示。
+  void _dismissPersonalQuotaBanner(QuotaBannerState qs, String dismissKey) {
+    final app = AppStateScope.of(context);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final expiresAt = qs.reminderExpiresAt;
+    final referenceTime = qs.referenceTime;
+    final persisted =
+        messenger != null && expiresAt != null && referenceTime != null;
+    setState(() => _quotaDismissedKeys.add(qs.reminderKey));
+    if (!persisted) return;
+    unawaited(
+      app.uiPrefs.markQuotaReminderShown(dismissKey, expiresAt, referenceTime),
+    );
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text(tr('本额度周期内不再提示')),
+        duration: const Duration(seconds: 4),
+        // 本 SDK：action!=null 时默认永不过期，显式关掉（任务归档撤销同款）。
+        persist: false,
+        action: SnackBarAction(
+          label: tr('撤销'),
+          onPressed: () {
+            if (!mounted) return;
+            setState(() => _quotaDismissedKeys.remove(qs.reminderKey));
+            unawaited(app.uiPrefs.clearQuotaReminder(dismissKey));
+          },
+        ),
+      ),
+    );
+  }
+
   Map<String, dynamic> get _resetScope {
     final scope = _resolveEntPlanScope();
     return {
@@ -6714,15 +6751,28 @@ class _ConversationPageState extends State<ConversationPage> {
                     .contains(errorCode),
               );
               if (personalQs != null) {
-                if (_quotaDismissedKeys.contains(personalQs.reminderKey)) {
-                  return const SizedBox.shrink();
-                }
+                // 「不再提示」（对齐桌面端 4.2.3：额度不足提示条可「不再
+                // 提示」）：本页实例内关闭过，或用户关闭后已按「账号 + 套餐
+                // + 额度窗口 + 分支」持久化且记录未到期。
+                final app = AppStateScope.of(context);
+                final dismissKey = personalQuotaDismissKey(
+                  app.activeAccountId,
+                  personalQs,
+                );
+                final referenceTime = personalQs.referenceTime;
+                final hidden =
+                    _quotaDismissedKeys.contains(personalQs.reminderKey) ||
+                    (referenceTime != null &&
+                        app.uiPrefs.isQuotaReminderHidden(
+                          dismissKey,
+                          referenceTime,
+                        ));
+                if (hidden) return const SizedBox.shrink();
                 return QuotaBanner(
                   state: personalQs,
                   dismissedKeys: _quotaDismissedKeys,
-                  onDismiss: () => setState(
-                    () => _quotaDismissedKeys.add(personalQs.reminderKey),
-                  ),
+                  onDismiss: () =>
+                      _dismissPersonalQuotaBanner(personalQs, dismissKey),
                 );
               }
               final cfgModel = '${cfg?['model'] ?? ''}';

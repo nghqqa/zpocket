@@ -298,6 +298,20 @@ QuotaBannerState? buildPersonalQuotaBannerState(
     candidate.remaining == 0 ? (hasCredits ? 'credits' : 'empty') : 'low',
   ].join('/');
 
+  // 「不再提示」的持久化口径（对齐桌面端 4.2.3：额度不足提示条可「不再
+  // 提示」，各处同步生效）：关闭后到本额度窗口重置为止——同一窗口内不再
+  // 打扰，换了窗口仍会提醒。到期判据与 Start Plan 分支同源，取快照时间
+  // （serverTime ?? generatedAt），不信任设备时钟；窗口重置时间缺失或已
+  // 过去时不出到期值（调用方退回「仅本页实例内不再出现」）。
+  final nowRaw = snapshot?['serverTime'] ?? snapshot?['generatedAt'];
+  final now = _finite(nowRaw) ? (nowRaw as num).toInt() : null;
+  // 1308/1310 接管时候选档可能没有 limit，回退到任一已知窗口的重置时间。
+  final resetRaw =
+      candidate.limit?['nextResetTime'] ??
+      fiveHour?['nextResetTime'] ??
+      weekly?['nextResetTime'];
+  final resetAt = _finite(resetRaw) ? (resetRaw as num).toInt() : null;
+
   return QuotaBannerState(
     exhausted: candidate.remaining == 0,
     bucketId: '',
@@ -308,8 +322,17 @@ QuotaBannerState? buildPersonalQuotaBannerState(
     personalRemainingPercent: candidate.remaining,
     showCreditsCopy: balanceKnown,
     periodKey: periodKey,
+    reminderExpiresAt:
+        resetAt != null && now != null && resetAt > now ? resetAt : null,
+    referenceTime: now,
   );
 }
+
+/// 个人套餐横幅「不再提示」的持久化键：账号 + 套餐来源 + 额度窗口 + 分支。
+/// 换账号、换套餐、换了额度窗口（nextResetTime 变化）或状态升级（偏低→
+/// 耗尽）都是新键——记录只挡住「同一个账号同一个窗口的同一种提示」。
+String personalQuotaDismissKey(String? accountId, QuotaBannerState qs) =>
+    'personal/${accountId ?? '-'}/${qs.periodKey}';
 
 /// 横幅本体：耗尽（红、不可关）/ 低额度（琥珀、可关，按官方按桶周期去重）。
 class QuotaBanner extends StatelessWidget {
