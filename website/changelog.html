@@ -45,7 +45,7 @@
       </nav>
       <div class="nav-actions">
         <a href="https://github.com/nghqqa/zpocket/blob/main/CHANGELOG.md" target="_blank" rel="noopener" class="btn btn-ghost">Markdown 原文</a>
-        <a href="index.html#download" class="btn btn-primary btn-sm">下载 v1.11.0</a>
+        <a href="index.html#download" class="btn btn-primary btn-sm">下载 v1.12.0</a>
       </div>
     </div>
   </header>
@@ -53,7 +53,8 @@
   <main class="container guide-layout">
     <aside class="guide-toc" aria-label="版本目录">
       <div class="toc-title">版本索引</div>
-      <a href="#v1.11.0" class="toc-latest"><span>v1.11.0</span><span class="toc-pill">最新</span></a>
+      <a href="#v1.12.0" class="toc-latest"><span>v1.12.0</span><span class="toc-pill">最新</span></a>
+      <a href="#v1.11.0">v1.11.0 · 撤销与待办进度</a>
       <a href="#v1.10.0">v1.10.0 · 4.2.0 适配与附件预览</a>
       <a href="#v1.9.0">v1.9.0 · 连线图与福利中心</a>
       <a href="#v1.8.2">v1.8.2 · 高刷与流畅度</a>
@@ -73,7 +74,7 @@
 
     <article class="guide-content">
       <div class="guide-header">
-        <span class="eyebrow">CHANGELOG · v1.11.0</span>
+        <span class="eyebrow">CHANGELOG · v1.12.0</span>
         <h1>ZPocket 更新日志</h1>
         <p>记录所有面向用户的功能演进、性能优化与缺陷修复。版本号遵循 SemVer，构建码为 <code>YYYYMMDDNN</code>。</p>
         <div class="cl-filters" role="group" aria-label="按阶段筛选版本">
@@ -84,12 +85,38 @@
         </div>
       </div>
 
+      <!-- v1.12.0 -->
+      <section id="v1.12.0" class="guide-section cl-card cl-card-latest" data-era="independent">
+        <div class="cl-head">
+          <div class="cl-title-wrap">
+            <h2 class="cl-ver">v1.12.0</h2>
+            <span class="cl-badge cl-badge-latest">LATEST</span>
+            <span class="cl-date">2026-12-31</span>
+          </div>
+          <a href="https://github.com/nghqqa/zpocket/releases/tag/v1.12.0" target="_blank" rel="noopener" class="cl-rel-link">GitHub Release ↗</a>
+        </div>
+        <p class="cl-summary">ZPocket 独立演进功能版：新增系统分享接收、工作区图片直读预览与脱敏诊断日志导出，进一步完善手机端高频协作与排障闭环（兼容 ZCode 桌面端 3.18.0–4.2.3）。</p>
+        <div class="cl-group">
+          <span class="cl-tag cl-tag-added">新增 Added</span>
+          <ul>
+            <li><strong>系统分享接收（Android <code>ACTION_SEND</code> / <code>ACTION_SEND_MULTIPLE</code>）</strong>：支持从相册、浏览器、聊天软件或文件管理器通过系统「分享 → ZPocket」直接发送文本、链接或文件（单文件 ≤20MB、单次 ≤10 个）到目标会话或新建任务；文本追加到已有草稿而不覆盖，绝不自动发送，且严格受应用锁门控。</li>
+            <li><strong>工作区图片应用内直读预览</strong>：聊天路径点按、文件摘要卡与工作区文件浏览器中的 PNG/JPG/WebP/GIF/BMP 图片（≤16MB）支持按需直读并在应用内双指缩放预览，顶栏可直接保存到手机或分享；超限或异常自动降级流式保存。</li>
+            <li><strong>脱敏诊断日志导出</strong>：「设置 → 关于 → 隐私」新增「导出诊断日志」，基于纯内存有界环形缓冲（零落盘、零遥测）收集本次运行诊断日志，导出前自动将令牌、密钥、路径用户名、邮箱与设备 ID 替换为 <code>[REDACTED]</code>。</li>
+          </ul>
+        </div>
+        <div class="cl-group">
+          <span class="cl-tag cl-tag-changed">变更 Changed</span>
+          <ul>
+            <li><strong>用户手册同步</strong>：更新桌面端兼容范围至 <code>3.18.0–4.2.3</code>，并补充 4.2.2–4.2.3 远控共享模式排障说明。</li>
+          </ul>
+        </div>
+      </section>
+
       <!-- v1.11.0 -->
-      <section id="v1.11.0" class="guide-section cl-card cl-card-latest" data-era="independent">
+      <section id="v1.11.0" class="guide-section cl-card" data-era="independent">
         <div class="cl-head">
           <div class="cl-title-wrap">
             <h2 class="cl-ver">v1.11.0</h2>
-            <span class="cl-badge cl-badge-latest">LATEST</span>
             <span class="cl-date">2026-12-30</span>
           </div>
           <a href="https://github.com/nghqqa/zpocket/releases/tag/v1.11.0" target="_blank" rel="noopener" class="cl-rel-link">GitHub Release ↗</a>

@@ -1,21 +1,21 @@
 {
-  "version": "1.11.0",
-  "notes": "ZPocket 自研功能：置顶与归档可撤销；个人套餐额度提示可「不再提示」；待办清单新增完成进度条；上传代码与 Office 文件时类型识别更准确。已实测兼容 ZCode 桌面端 4.2.3。",
+  "version": "1.12.0",
+  "notes": "ZPocket 独立演进功能：支持 Android 系统分享直接发给 ZPocket（文本/链接/最多10个文件，不自动发送）；工作区图片支持应用内双指缩放直读预览；设置页新增一键导出脱敏诊断日志。兼容 ZCode 桌面端 3.18.0–4.2.3。",
   "assets": [
     {
-      "name": "zpocket-1.11.0-arm64-v8a.apk",
-      "url": "https://nghqqa.cn/updates/zpocket-1.11.0-arm64-v8a.apk",
-      "sha256": "919d8f3e86f01f0413ae0aa3e2ed23ad23342f18edfee5bb3522f33ff3d42956"
+      "name": "zpocket-1.12.0-arm64-v8a.apk",
+      "url": "https://nghqqa.cn/updates/zpocket-1.12.0-arm64-v8a.apk",
+      "sha256": "c7c381de7dd8ccc22333bee884d5829062fe03b1d1df8c48081d6ee38576f256"
     },
     {
-      "name": "zpocket-1.11.0-armeabi-v7a.apk",
-      "url": "https://nghqqa.cn/updates/zpocket-1.11.0-armeabi-v7a.apk",
-      "sha256": "f7f9876e0fff51107450ba231186402370810d3ebc8f9bb5d5edad76badb7698"
+      "name": "zpocket-1.12.0-armeabi-v7a.apk",
+      "url": "https://nghqqa.cn/updates/zpocket-1.12.0-armeabi-v7a.apk",
+      "sha256": "053de5d9b055cc080e56b98276fc864cece83ff75c708863e37efcc37a2c913b"
     },
     {
-      "name": "zpocket-1.11.0-x86_64.apk",
-      "url": "https://nghqqa.cn/updates/zpocket-1.11.0-x86_64.apk",
-      "sha256": "b96832574029558e1cf600afb15283c5b4c13268786171d0adc61bb1b2d954b0"
+      "name": "zpocket-1.12.0-x86_64.apk",
+      "url": "https://nghqqa.cn/updates/zpocket-1.12.0-x86_64.apk",
+      "sha256": "4868263fbcfc9e1abc431b3dbcd8a637991b2a5109c7dcf3477d246f83cb3b25"
     }
   ]
 }
