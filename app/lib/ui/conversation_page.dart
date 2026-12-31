@@ -9,6 +9,7 @@ import 'package:flutter/material.dart' hide Text;
 
 import '../core/attachment_preview.dart';
 import '../core/coding_plan_credits.dart';
+import '../core/incoming_share.dart';
 import '../core/submission.dart';
 import '../core/localized_text.dart';
 import '../core/l10n.dart';
@@ -242,6 +243,9 @@ class ConversationPage extends StatefulWidget {
   /// ——非空时优先于全局 pendingDeepLinkTarget；消费后仍清全局防重放。
   final int? deepLinkAtMs;
 
+  /// 系统分享带入的初始草稿/附件载荷（不自动发送，待用户确认）。
+  final IncomingSharePayload? initialShare;
+
   final String? sessionId;
   final String title;
 
@@ -275,6 +279,7 @@ class ConversationPage extends StatefulWidget {
     this.subscribeTimeout,
     this.waitForWorkspace,
     this.deepLinkAtMs,
+    this.initialShare,
   });
 
   @override
@@ -659,6 +664,11 @@ class _ConversationPageState extends State<ConversationPage> {
 
   /// 正在等目标工作区就绪（loading 副文案切换用）。
   bool _waitingWorkspace = false;
+
+  /// 系统分享接收一次性状态：避免重建重复应用或并发弹窗。
+  bool _initialShareApplied = false;
+  bool _sharePromptInFlight = false;
+  AppState? _shareLockWatchedApp;
 
   /// 挂起选型（早期反馈①官方语义）：面板选择 → 随下次 sendText 提交。
   String? _pendingModelProvider;
@@ -1054,7 +1064,9 @@ class _ConversationPageState extends State<ConversationPage> {
         currentAttachments.isNotEmpty;
     final mergedText = !hadEdits || currentText.trim().isEmpty
         ? saved.text
-        : saved.text.trim().isEmpty || currentText == saved.text
+        : saved.text.trim().isEmpty ||
+              currentText == saved.text ||
+              currentText.startsWith('${saved.text}\n')
         ? currentText
         : '${saved.text}\n$currentText';
     _draftTextSnapshot = mergedText;
@@ -1309,8 +1321,16 @@ class _ConversationPageState extends State<ConversationPage> {
     _ownRoute ??= ModalRoute.of(context);
     _seedDraftSelection();
     if (!widget.readOnly) {
-      _appRef = AppStateScope.of(context);
+      final app = AppStateScope.of(context);
+      _appRef = app;
+      if (_shareLockWatchedApp != app) {
+        _shareLockWatchedApp?.appLock.removeListener(_onShareStateChanged);
+        _shareLockWatchedApp = app;
+        app.appLock.addListener(_onShareStateChanged);
+      }
       _scheduleDraftRestore();
+      _maybeApplyInitialShare();
+      _maybePromptIncomingShare();
     }
     if (_initialSubscribePending) {
       _initialSubscribePending = false;
@@ -1369,6 +1389,8 @@ class _ConversationPageState extends State<ConversationPage> {
       app.viewingSessionId = null;
     }
     _queue.dispose();
+    _shareLockWatchedApp?.appLock.removeListener(_onShareStateChanged);
+    _shareLockWatchedApp = null;
     // 页面关闭即取消查看态上报（best-effort，栈还活着才发得出）。
     // 归属校验（#16）：子会话页退出动画晚于父页接回——父页已重报
     // 自己时（viewingSessionId 已指向别人）不得再把查看态清成 null。
@@ -2188,6 +2210,161 @@ class _ConversationPageState extends State<ConversationPage> {
       setState(() {});
       _onDraftMutated();
       _pumpAttachmentUploads(_sessionId);
+    }
+  }
+
+  void _onShareStateChanged() {
+    if (!mounted || widget.readOnly) return;
+    _maybePromptIncomingShare();
+  }
+
+  void _maybeApplyInitialShare() {
+    final payload = widget.initialShare;
+    if (payload == null || _initialShareApplied || widget.readOnly) return;
+    final app = _appRef;
+    if (app != null && app.appLock.locked) {
+      return;
+    }
+    _initialShareApplied = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_applyIncomingShare(payload));
+    });
+  }
+
+  void _maybePromptIncomingShare() {
+    if (widget.readOnly || _sharePromptInFlight || !mounted) return;
+    final app = _appRef;
+    if (app == null || app.pendingIncomingShare == null) return;
+    if (!canConsumeIncomingShare(
+      loaded: app.loaded,
+      appLocked: app.appLock.locked,
+    )) {
+      return;
+    }
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+    if (widget.embedded) return; // 双栏右栏交由 TaskCenterPage 统一弹选择器
+    _sharePromptInFlight = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!mounted || app.pendingIncomingShare == null) return;
+        if (!canConsumeIncomingShare(
+          loaded: app.loaded,
+          appLocked: app.appLock.locked,
+        )) {
+          return;
+        }
+        final choice = await showDialog<String>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(tr('收到分享内容')),
+            content: Text(
+              tr('选择将分享的文本或文件填入当前会话，或回到首页选择其他会话。不会自动发送。'),
+              style: TextStyle(
+                fontSize: AppType.uiCaption,
+                height: 1.5,
+                color: dialogContext.colors.foregroundSubtle,
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop('cancel'),
+                child: Text(tr('取消')),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop('other'),
+                child: Text(tr('选择其他会话')),
+              ),
+              FilledButton(
+                key: const ValueKey('incoming-share-fill-current'),
+                onPressed: () => Navigator.of(dialogContext).pop('current'),
+                child: Text(tr('填入当前会话')),
+              ),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        if (choice == 'current') {
+          final payload = app.consumeIncomingShare();
+          if (payload != null) {
+            await _applyIncomingShare(payload);
+          }
+        } else if (choice == 'other') {
+          if (Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
+        } else {
+          // choice == null（点击外侧遮罩 / 返回键关闭）或 'cancel'：统一消费并清理临时文件，防止反复弹窗。
+          final cancelled = app.consumeIncomingShare();
+          if (cancelled != null) {
+            cleanupSharedInboxFiles(cancelled.files);
+          }
+        }
+      } finally {
+        _sharePromptInFlight = false;
+      }
+    });
+  }
+
+  Future<void> _applyIncomingShare(IncomingSharePayload payload) async {
+    _scheduleDraftRestore();
+    while (_draftRestoreInFlight) {
+      final restoreFuture = _draftRestoreFuture;
+      if (restoreFuture == null) break;
+      try {
+        await restoreFuture;
+      } on Object catch (_) {}
+      if (!mounted) return;
+    }
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    var changed = false;
+    if (payload.text.trim().isNotEmpty) {
+      final merged = appendSharedDraftText(_input.text, payload.text);
+      _input.text = merged;
+      _input.selection = TextSelection.collapsed(offset: merged.length);
+      _draftTextSnapshot = merged;
+      changed = true;
+    }
+    if (payload.files.isNotEmpty) {
+      final picked = <PlatformFile>[
+        for (final f in payload.files)
+          _PickedXFile(
+            name: f.name,
+            uri: Uri.file(f.path),
+            xfile: XFile(f.path, name: f.name, mimeType: f.mime),
+          ),
+      ];
+      try {
+        await _ingestPickedFiles(picked);
+      } finally {
+        cleanupSharedInboxFiles(payload.files);
+      }
+    }
+    if (changed && mounted) {
+      setState(() {});
+      _onDraftMutated();
+    }
+    if (!mounted) return;
+    final skipped = payload.droppedCount + payload.oversizedCount;
+    if (skipped > 0) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            tr('已填入分享内容，跳过 {n} 个超限或超数量文件')
+                .replaceAll('{n}', '$skipped'),
+          ),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    } else if (payload.hasUsableContent) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(tr('已填入分享内容，确认后再发送')),
+          duration: const Duration(seconds: 3),
+        ),
+      );
     }
   }
 

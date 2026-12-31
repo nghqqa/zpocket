@@ -9,6 +9,7 @@ import '../core/l10n.dart';
 import 'package:flutter/services.dart';
 
 import '../core/breakpoints.dart';
+import '../core/incoming_share.dart';
 import '../core/payload_guard.dart' show intOf;
 import '../core/system_inset.dart';
 import '../core/text_layout.dart';
@@ -408,10 +409,158 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
 
   void _onAppLockChangedForWhatsNew() {
     final app = _appRef;
-    if (app == null || !mounted || _whatsNewHandled) return;
+    if (app == null || !mounted) return;
     if (!app.appLock.locked) {
-      _scheduleWhatsNewRetry();
+      if (!_whatsNewHandled) {
+        _scheduleWhatsNewRetry();
+      }
+      _maybeShowIncomingShareSheet();
     }
+  }
+
+  bool _shareSheetInFlight = false;
+  IncomingSharePayload? _pendingPaneShare;
+
+  void _maybeShowIncomingShareSheet() {
+    if (_shareSheetInFlight || !mounted) return;
+    final app = _appRef ?? AppStateScope.maybeOf(context);
+    if (app == null || app.pendingIncomingShare == null) return;
+    if (!canConsumeIncomingShare(
+      loaded: app.loaded,
+      appLocked: app.appLock.locked,
+    )) {
+      return;
+    }
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+    _shareSheetInFlight = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (!mounted || app.pendingIncomingShare == null) return;
+        if (!canConsumeIncomingShare(
+          loaded: app.loaded,
+          appLocked: app.appLock.locked,
+        )) {
+          return;
+        }
+        final cards = [
+          for (final c in app.taskList?.cards ?? const <TaskCardData>[])
+            if (c.sessionId.isNotEmpty) c,
+        ];
+        final preview = app.pendingIncomingShare!;
+        final summary = preview.text.trim().isNotEmpty
+            ? preview.text.trim()
+            : tr('已选择 {n} 个文件')
+                .replaceAll('{n}', '${preview.files.length}');
+        final selected = await showModalBottomSheet<Object>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          builder: (sheetCtx) => SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(sheetCtx).size.height * 0.72,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.share_outlined, size: 20),
+                    title: Text(tr('选择要填入的会话')),
+                    subtitle: Text(
+                      summary,
+                      translate: false,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.uiCaption,
+                        color: sheetCtx.colors.foregroundSubtle,
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        if (_wideLayout && _paneSelection != null)
+                          ListTile(
+                            key: const ValueKey('share-target-current'),
+                            leading: const Icon(Icons.chat_bubble_outline, size: 20),
+                            title: Text(tr('填入当前会话')),
+                            subtitle: Text(
+                              _paneSelection!.title,
+                              translate: false,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: () => Navigator.of(sheetCtx).pop('current'),
+                          ),
+                        ListTile(
+                          key: const ValueKey('share-target-new-task'),
+                          leading: const Icon(Icons.add_comment_outlined, size: 20),
+                          title: Text(tr('新建任务')),
+                          subtitle: Text(tr('将分享内容填入新建任务的草稿')),
+                          onTap: () => Navigator.of(sheetCtx).pop('new'),
+                        ),
+                        for (final card in cards.take(20))
+                          ListTile(
+                            leading: const Icon(Icons.history, size: 18),
+                            title: Text(
+                              card.title.isEmpty ? tr('会话') : card.title,
+                              translate: false,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: () => Navigator.of(sheetCtx).pop(card),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        if (!mounted) return;
+        if (selected == null) {
+          final cancelled = app.consumeIncomingShare();
+          if (cancelled != null) {
+            cleanupSharedInboxFiles(cancelled.files);
+          }
+          return;
+        }
+        final payload = app.consumeIncomingShare();
+        if (payload == null) return;
+        if (selected == 'current' && _paneSelection != null) {
+          final sel = _paneSelection!;
+          _openConversation(
+            sel.sessionId,
+            sel.title,
+            waitForWorkspace: sel.waitForWorkspace,
+            deepLinkAtMs: sel.deepLinkAtMs,
+            initialShare: payload,
+          );
+        } else if (selected == 'new') {
+          await showNewTaskSheet(
+            context,
+            openDraftRoute: (sid, title) => _openConversation(
+              sid,
+              title,
+              initialShare: payload,
+            ),
+          );
+        } else if (selected is TaskCardData) {
+          _openConversation(
+            selected.sessionId,
+            selected.title,
+            initialShare: payload,
+          );
+        }
+      } finally {
+        _shareSheetInFlight = false;
+      }
+    });
   }
 
   Future<void> _maybeShowWhatsNew() async {
@@ -431,6 +580,7 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
     if (app.appLock.locked ||
         app.pendingOpenTask != null ||
         app.pendingShortcutAction != null ||
+        app.pendingIncomingShare != null ||
         app.pendingOpenWelfare) {
       return;
     }
@@ -480,6 +630,7 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
               !stillCurrent ||
               app.pendingOpenTask != null ||
               app.pendingShortcutAction != null ||
+              app.pendingIncomingShare != null ||
               app.pendingOpenWelfare) {
             return;
           }
@@ -723,6 +874,7 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
     String title, {
     String? waitForWorkspace,
     int? deepLinkAtMs,
+    IncomingSharePayload? initialShare,
   }) {
     if (!_wideLayout) {
       Navigator.of(context).push(
@@ -732,6 +884,7 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
             title: title,
             waitForWorkspace: waitForWorkspace,
             deepLinkAtMs: deepLinkAtMs,
+            initialShare: initialShare,
           ),
         ),
       );
@@ -739,6 +892,7 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
     }
     // （对抗审查）：宽屏右栏同传 deepLinkAtMs——平板深链浮层此前恒不弹。
     setState(() {
+      _pendingPaneShare = initialShare;
       _paneSelection = (
         sessionId: sessionId,
         title: title,
@@ -1055,6 +1209,13 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
         }
       }
     }
+    if (app.pendingIncomingShare != null &&
+        canConsumeIncomingShare(
+          loaded: app.loaded,
+          appLocked: app.appLock.locked,
+        )) {
+      _maybeShowIncomingShareSheet();
+    }
     return FormFactorBuilder(
       builder: (context, factor, size) {
         // 6.5 双栏（2026-10-29 批次）：medium/expanded（≥600dp，展开态
@@ -1290,13 +1451,17 @@ class _TaskCenterPageState extends State<TaskCenterPage> {
         onNewTask: _newSession,
       );
     }
+    final paneShare = _pendingPaneShare;
     return ConversationPage(
-      key: ValueKey('dual-pane-${sel.sessionId ?? 'draft'}'),
+      key: ValueKey(
+        'dual-pane-${sel.sessionId ?? 'draft'}-${paneShare?.hashCode ?? 0}',
+      ),
       sessionId: sel.sessionId,
       title: sel.title,
       waitForWorkspace: sel.waitForWorkspace,
       // 右栏同传深链时刻（平板浮层此前恒不弹）。
       deepLinkAtMs: sel.deepLinkAtMs,
+      initialShare: paneShare,
       // 早前批次 S1：内嵌形态无返回箭头，标题间距保持默认。
       embedded: true,
     );

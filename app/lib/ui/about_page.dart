@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/services.dart';
 
+import '../core/diagnostic_log.dart';
 import '../core/external_quota.dart' show sharedExternalQuotaClient;
 import '../core/localized_text.dart';
 import '../core/official_account_quota.dart' show sharedStartPlanDirectClient;
@@ -11,8 +14,10 @@ import '../core/update_check.dart' show kInAppUpdateDisabled;
 import '../core/whats_new.dart';
 import '../platform/capabilities.dart';
 import '../state/app_state_scope.dart';
+import '../transport/z_transport.dart' show AccountV2Profile, RelayProfile;
 import 'app_widgets.dart';
 import 'markdown_view.dart';
+import 'share_flow.dart' show shareBytesAsFile;
 import 'update_flow.dart';
 import 'whats_new_sheet.dart';
 
@@ -33,6 +38,7 @@ class AboutZcodePocketPage extends StatefulWidget {
 
 class _AboutZcodePocketPageState extends State<AboutZcodePocketPage> {
   String? _version;
+  String? _buildNumber;
 
   @override
   void initState() {
@@ -46,8 +52,15 @@ class _AboutZcodePocketPageState extends State<AboutZcodePocketPage> {
         .invokeMethod<Map>('get')
         .then((res) {
           final raw = res?['versionName'];
+          final rawCode = res?['versionCode'];
           final name = raw is String && raw.trim().isNotEmpty ? raw : null;
-          if (mounted && name != null) setState(() => _version = name);
+          final code = rawCode != null ? '$rawCode'.trim() : null;
+          if (mounted && (name != null || (code != null && code.isNotEmpty))) {
+            setState(() {
+              if (name != null) _version = name;
+              if (code != null && code.isNotEmpty) _buildNumber = code;
+            });
+          }
         })
         .catchError((Object _) {});
   }
@@ -227,6 +240,24 @@ class _AboutZcodePocketPageState extends State<AboutZcodePocketPage> {
               trailing: const Icon(Icons.chevron_right, size: 18),
               onTap: () => _confirmClearCache(context),
             ),
+          ListTile(
+            key: const ValueKey('about-export-diag-log'),
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.bug_report_outlined, size: 20),
+            title: Text(
+              tr('导出诊断日志'),
+              style: const TextStyle(fontSize: AppType.uiBase),
+            ),
+            subtitle: Text(
+              tr('仅含本次运行内存日志，已自动脱敏'),
+              style: TextStyle(
+                fontSize: AppType.uiCaption,
+                color: context.colors.foregroundSubtle,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right, size: 18),
+            onTap: () => unawaited(_confirmExportDiagnosticLog(context)),
+          ),
           const AppSectionHeader('开源'),
           ListTile(
             key: const ValueKey('about-project-license'),
@@ -414,6 +445,76 @@ class _AboutZcodePocketPageState extends State<AboutZcodePocketPage> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(tr('已清除本地缓存'))),
+    );
+  }
+
+  /// 导出脱敏诊断日志：仅含本次运行内存环形缓冲日志，复用 cache/artifacts/
+  /// FileProvider 分享通道，不改权限、不落常驻日志。
+  Future<void> _confirmExportDiagnosticLog(BuildContext context) async {
+    final app = AppStateScope.maybeOf(context);
+    final count = DiagnosticLogBuffer.instance.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(tr('导出诊断日志')),
+        content: Text(
+          tr('将导出本次运行的内存日志（已自动脱敏，移除令牌、密钥、路径用户名与设备 ID 等敏感信息）。'),
+          style: TextStyle(
+            fontSize: AppType.uiCaption,
+            height: 1.5,
+            color: dialogContext.colors.foregroundSubtle,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(tr('取消')),
+          ),
+          FilledButton(
+            key: const ValueKey('about-export-diag-confirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(tr('导出')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final profile = app?.activeProfile;
+    final connectionMode = switch (profile) {
+      AccountV2Profile _ => 'Relay',
+      RelayProfile _ => 'LAN/Relay',
+      _ => 'Disconnected',
+    };
+    String? osVersion;
+    try {
+      osVersion = '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+    } catch (_) {
+      osVersion = null;
+    }
+    final content = DiagnosticLogBuffer.instance.exportText(
+      header: DiagnosticHeaderInfo(
+        appVersion: _version,
+        buildNumber: _buildNumber,
+        osVersion: osVersion,
+        connectionMode: connectionMode,
+        desktopVersion: app?.desktopAppVersion,
+      ),
+    );
+    final fileName = formatDiagnosticLogFileName(DateTime.now());
+    final bytes = Uint8List.fromList(utf8.encode(content));
+    final messenger = ScaffoldMessenger.of(context);
+    if (!context.mounted) return;
+    await shareBytesAsFile(context, fileName, bytes);
+    if (!mounted) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          count > 0
+              ? tr('已生成脱敏诊断日志')
+              : tr('当前暂无运行日志，已导出基础信息'),
+        ),
+        duration: const Duration(seconds: 3),
+      ),
     );
   }
 

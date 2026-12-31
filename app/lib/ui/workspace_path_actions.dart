@@ -16,15 +16,20 @@ import '../core/theme.dart';
 import '../state/app_state.dart';
 import '../state/app_state_scope.dart';
 import 'file_save.dart';
+import 'workspace_image_preview_page.dart';
 
 const _knownExts = <String>{
   'dart', 'ts', 'tsx', 'js', 'jsx', 'py', 'json', 'yaml', 'yml', 'toml',
   'md', 'txt', 'log', 'html', 'htm', 'css', 'sh', 'bat', 'ps1', 'sql',
   'java', 'kt', 'go', 'rs', 'c', 'h', 'cpp', 'cs', 'xml', 'csv', 'ini',
   'conf', 'gradle', 'properties', 'lock', 'apk', 'zip', 'pdf',
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp',
 };
 
-const _nonTextExts = <String>{'apk', 'zip', 'pdf'};
+const _nonTextExts = <String>{
+  'apk', 'zip', 'pdf',
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp',
+};
 
 /// 是否像一个值得点的工作区文件路径。
 bool looksLikeWorkspacePath(String raw) {
@@ -130,13 +135,17 @@ Future<void> openWorkspacePathActions(
               ),
             ),
           ),
-          if (looksLikeTextFile(target))
+          if (looksLikeTextFile(target) || looksLikeImageFile(target))
             ListTile(
               leading: const Icon(Icons.visibility_outlined, size: 20),
               title: Text(tr('预览')),
               onTap: () {
                 Navigator.of(sheetContext).pop();
-                unawaited(_openTextPreview(context, target));
+                if (looksLikeImageFile(target)) {
+                  unawaited(_openImagePreview(context, target));
+                } else {
+                  unawaited(_openTextPreview(context, target));
+                }
               },
             ),
           ListTile(
@@ -207,6 +216,16 @@ Future<void> _openTextPreview(BuildContext context, String path) async {
   Navigator.of(context).push(
     MaterialPageRoute(
       builder: (_) => WorkspaceTextPreviewPage(path: path, app: app),
+    ),
+  );
+}
+
+Future<void> _openImagePreview(BuildContext context, String path) async {
+  final app = AppStateScope.of(context);
+  if (!context.mounted) return;
+  Navigator.of(context).push(
+    MaterialPageRoute(
+      builder: (_) => WorkspaceImagePreviewPage(path: path, app: app),
     ),
   );
 }

@@ -86,6 +86,9 @@ class _ZcodeCompanionAppState extends State<ZcodeCompanionApp>
             'getLaunchArgs',
           );
           if (res == null) return null;
+          if (res['sharedPayload'] != null) {
+            _app.handleIncomingShare(res['sharedPayload']);
+          }
           return {
             'url': res['pairingUrl'] as String?,
             'name': res['pairingName'] as String?,
@@ -106,6 +109,10 @@ class _ZcodeCompanionAppState extends State<ZcodeCompanionApp>
       _testChannel.setMethodCallHandler((call) async {
         if (call.method == 'shortcut') {
           _app.handleShortcutAction('${call.arguments ?? ''}');
+          return true;
+        }
+        if (call.method == 'sharedPayload') {
+          _app.handleIncomingShare(call.arguments);
           return true;
         }
         return null;

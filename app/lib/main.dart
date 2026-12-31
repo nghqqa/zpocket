@@ -8,6 +8,7 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'core/system_inset.dart';
 import 'platform/capabilities.dart';
 import 'core/backup_exclusion.dart';
+import 'core/diagnostic_log.dart';
 import 'core/localized_text.dart';
 import 'core/oem_vendor.dart';
 import 'core/system_asr.dart';
@@ -124,6 +125,8 @@ void main() {
   // 通道调用须在绑定初始化之后（冒烟实证：runApp 前裸调 invokeMethod
   // 抛 Binding has not yet been initialized，探测失效）。
   WidgetsFlutterBinding.ensureInitialized();
+  // 内存环形诊断日志：先于取证探针与 perf 日志挂载，自动捕获全量 debugPrint。
+  DiagnosticLogBuffer.installDebugPrintHook();
   // dual-pane-collapse-2 r3：底部安全区原生直推（vivo MediaQuery 透传
   // 断裂的终局方案，详见 core/system_inset.dart 头注）。
   initSystemInsetBridge();

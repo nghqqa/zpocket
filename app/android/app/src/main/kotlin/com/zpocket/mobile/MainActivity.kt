@@ -9,9 +9,11 @@ import android.os.BatteryManager
 import android.os.Build
 import android.net.Uri
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import java.io.File
+import java.io.FileOutputStream
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -33,6 +35,11 @@ class MainActivity : FlutterActivity() {
         // 下载包与本机安装都验这个指纹。换钥必须同步此处。
         const val RELEASE_CERT_SHA256 =
             "f9ffa6fa1caafbd55dd473260e4d624966575bb88d70da3f61c2b2d6b3fe0d7d"
+
+        private const val SHARED_INBOX_DIR = "shared_inbox"
+        private const val SHARED_MAX_FILES = 10
+        private const val SHARED_MAX_FILE_BYTES = 20L * 1024L * 1024L
+        private const val SHARED_STALE_MS = 24L * 60L * 60L * 1000L
     }
 
     private var pairingUrl: String? = null
@@ -43,6 +50,10 @@ class MainActivity : FlutterActivity() {
     // 长按图标快捷入口（6.6①）：冷启动经 getLaunchArgs 拉取，
     // 热启动（singleTop onNewIntent）原生→Dart 推送。
     private var shortcutAction: String? = null
+    // 系统分享接收（ACTION_SEND / ACTION_SEND_MULTIPLE）：与 shortcutAction
+    // 相同的冷/热双路机制——冷启动走 getLaunchArgs，热启动原生→Dart 推送，
+    // 拿到 true 回执后才清空留存值。
+    private var sharedPayload: Map<String, Any?>? = null
     private var testChannel: MethodChannel? = null
     private var pdfBindGeneration: Long = 0L
 
@@ -124,12 +135,209 @@ class MainActivity : FlutterActivity() {
                 }
             })
         }
+        val share = sharedPayload
+        if (share != null && ch != null) {
+            ch.invokeMethod("sharedPayload", share, object : MethodChannel.Result {
+                override fun success(reply: Any?) {
+                    if (reply == true) sharedPayload = null
+                }
+
+                override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                    // 保留留存值，下次冷启动兜底
+                }
+
+                override fun notImplemented() {
+                    // 同上：保留
+                }
+            })
+        }
+    }
+
+    private fun cleanupStaleSharedInbox() {
+        try {
+            val dir = File(cacheDir, SHARED_INBOX_DIR)
+            if (!dir.exists()) return
+            val cutoff = System.currentTimeMillis() - SHARED_STALE_MS
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() < cutoff) {
+                    f.delete()
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun sanitizeSharedFileName(raw: String?): String {
+        var name = (raw ?: "").replace(Regex("[\\\\/\\x00-\\x1F:*?\"<>|]"), "_").trim()
+        name = name.trim('.', ' ')
+        while (name.contains("..")) {
+            name = name.replace("..", "_")
+        }
+        name = name.trim('.', ' ')
+        if (name.isEmpty()) return "shared-file"
+        if (name.length > 80) {
+            val dot = name.lastIndexOf('.')
+            val ext = if (dot > 0 && name.length - dot <= 12) name.substring(dot) else ""
+            name = name.substring(0, 80 - ext.length) + ext
+        }
+        return name
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun extractSharedPayload(intent: Intent): Map<String, Any?>? {
+        val action = intent.action ?: return null
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) {
+            return null
+        }
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        val uris = mutableListOf<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            @Suppress("DEPRECATION")
+            val single = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            if (single != null) uris.add(single)
+        } else {
+            @Suppress("DEPRECATION")
+            val list = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+            }
+            if (list != null) {
+                for (u in list) {
+                    if (u != null) uris.add(u)
+                }
+            }
+        }
+        if (uris.isEmpty()) {
+            val clip = intent.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    val u = clip.getItemAt(i)?.uri
+                    if (u != null) uris.add(u)
+                }
+            }
+        }
+
+        val inboxDir = File(cacheDir, SHARED_INBOX_DIR)
+        val copiedFiles = mutableListOf<Map<String, Any>>()
+        var droppedCount = 0
+        var oversizedCount = 0
+        val stamp = System.currentTimeMillis()
+        for ((idx, uri) in uris.withIndex()) {
+            if (copiedFiles.size >= SHARED_MAX_FILES) {
+                droppedCount++
+                continue
+            }
+            if (uri.scheme != "content") {
+                droppedCount++
+                continue
+            }
+            val rawName = queryDisplayName(uri)
+                ?: uri.lastPathSegment
+                ?: "shared-$idx"
+            val safeName = sanitizeSharedFileName(rawName)
+            val mime = try {
+                contentResolver.getType(uri)
+            } catch (_: Throwable) {
+                null
+            } ?: intent.type ?: "application/octet-stream"
+            val outFile = File(inboxDir, "$stamp-$idx-$safeName")
+            var total = 0L
+            var oversized = false
+            try {
+                inboxDir.mkdirs()
+                val input = contentResolver.openInputStream(uri)
+                if (input == null) {
+                    droppedCount++
+                    continue
+                }
+                input.use { ins ->
+                    FileOutputStream(outFile).use { outs ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > SHARED_MAX_FILE_BYTES) {
+                                oversized = true
+                                break
+                            }
+                            outs.write(buf, 0, n)
+                        }
+                    }
+                }
+                if (oversized) {
+                    outFile.delete()
+                    oversizedCount++
+                    continue
+                }
+                copiedFiles.add(
+                    mapOf(
+                        "path" to outFile.absolutePath,
+                        "name" to safeName,
+                        "mime" to mime,
+                        "size" to total,
+                    ),
+                )
+            } catch (e: Throwable) {
+                outFile.delete()
+                Log.w("share_inbox", "copy shared uri failed: ${e.message}")
+                droppedCount++
+            }
+        }
+
+        // 清空分享 extras 与 action，防 Activity/引擎重建重放。
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_SUBJECT)
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        intent.clipData = null
+        intent.action = null
+
+        val hasText = !text.isNullOrBlank() || !subject.isNullOrBlank()
+        if (!hasText && copiedFiles.isEmpty() && droppedCount == 0 && oversizedCount == 0) {
+            return null
+        }
+        return mapOf(
+            "text" to text,
+            "subject" to subject,
+            "files" to copiedFiles,
+            "droppedCount" to droppedCount,
+            "oversizedCount" to oversizedCount,
+        )
     }
 
     private fun readExtras(intent: Intent) {
         pairingUrl = intent.getStringExtra("pairing_url")
         pairingName = intent.getStringExtra("pairing_name")
         shortcutAction = intent.getStringExtra("shortcut_action")
+        val extractedShare = extractSharedPayload(intent)
+        if (extractedShare != null) {
+            sharedPayload = extractedShare
+        }
         // 凭据类测试缝：仅 debuggable 构建读取——MainActivity
         // 为 exported 启动入口，release 下恶意应用可借启动参数把带 Bearer 令牌
         // 的请求引向自建服务器。此处为原生侧防线，Dart 应用侧另有闸门。
@@ -193,6 +401,7 @@ class MainActivity : FlutterActivity() {
         AppLockPlugin.bind(flutterEngine, this)
         // PDF 产物预览通道（pdf-preview-collect-1）：系统内置 PdfRenderer 逐页渲染。
         pdfBindGeneration = PdfRendererPlugin.bind(flutterEngine, this)
+        cleanupStaleSharedInbox()
         readExtras(intent)
         // companion/test 通道（名字沿用历史测试缝）：现承载
         // 生产功能——长按图标快捷入口（冷启动 getLaunchArgs + 热启动
@@ -263,6 +472,7 @@ class MainActivity : FlutterActivity() {
                         "relayV2Origin" to relayV2Origin,
                         "accountJwt" to accountJwt,
                         "shortcutAction" to shortcutAction,
+                        "sharedPayload" to sharedPayload,
                     )
                 )
                 pairingUrl = null
@@ -270,6 +480,7 @@ class MainActivity : FlutterActivity() {
                 relayV2Origin = null
                 accountJwt = null
                 shortcutAction = null
+                sharedPayload = null
             } else {
                 result.notImplemented()
             }

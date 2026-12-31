@@ -188,4 +188,34 @@ void main() {
           '连接状态，只能显示假在线；由 Dart load() 按持久化开关补启',
     );
   });
+
+  test('MainActivity 声明 ACTION_SEND 与 ACTION_SEND_MULTIPLE 系统分享接收', () {
+    final manifest = File('android/app/src/main/AndroidManifest.xml')
+        .readAsStringSync();
+    final activity = _nodeBlock(manifest, 'activity');
+    expect(activity, isNotNull, reason: 'manifest 缺 <activity> 节点');
+    expect(
+      activity!.contains('android.intent.action.SEND'),
+      isTrue,
+      reason: '单文件/文本系统分享接收 intent-filter 缺失',
+    );
+    expect(
+      activity.contains('android.intent.action.SEND_MULTIPLE'),
+      isTrue,
+      reason: '多文件/多图系统分享接收 intent-filter 缺失',
+    );
+    expect(
+      activity.contains('android.intent.category.DEFAULT'),
+      isTrue,
+      reason: 'ACTION_SEND intent-filter 必须带 DEFAULT category',
+    );
+    final kt = File(
+      'android/app/src/main/kotlin/com/zpocket/mobile/MainActivity.kt',
+    ).readAsStringSync();
+    expect(
+      kt.contains('shared_inbox'),
+      isTrue,
+      reason: '原生层必须将 content:// URI 拷贝到应用私有缓存目录 shared_inbox/',
+    );
+  });
 }

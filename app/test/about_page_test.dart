@@ -125,4 +125,23 @@ void main() {
     expect(find.text('Project license (Apache 2.0)'), findsOneWidget);
     expect(find.text('声明'), findsNothing);
   });
+
+  testWidgets('关于页展示脱敏诊断日志导出入口与确认弹窗', (tester) async {
+    await _pumpAbout(tester);
+    final row = find.byKey(const ValueKey('about-export-diag-log'));
+    await tester.scrollUntilVisible(
+      row,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    expect(find.text('导出诊断日志'), findsOneWidget);
+    expect(find.text('仅含本次运行内存日志，已自动脱敏'), findsOneWidget);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('about-export-diag-confirm')), findsOneWidget);
+    expect(find.textContaining('已自动脱敏'), findsWidgets);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+  });
 }

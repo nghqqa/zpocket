@@ -1695,6 +1695,39 @@ const _customEn = <String, String>{
       'All quota cards are hidden. Tap + in the top right to customize.',
   '当前未启用官方套餐，可点右上角 + 自定义显示':
       'No active official plan found. Tap + in the top right to customize.',
+  '仅含本次运行内存日志，已自动脱敏':
+      'In-memory logs from this run only; automatically redacted',
+  '导出诊断日志': 'Export diagnostic logs',
+  '导出': 'Export',
+  '将导出本次运行的内存日志（已自动脱敏，移除令牌、密钥、路径用户名与设备 ID 等敏感信息）。':
+      'Export in-memory logs from this session. Sensitive fields such as tokens, keys, path usernames, and device IDs are automatically redacted.',
+  '已生成脱敏诊断日志': 'Redacted diagnostic log generated',
+  '当前暂无运行日志，已导出基础信息':
+      'No runtime logs yet; exported basic metadata',
+  '正在读取图片…': 'Loading image…',
+  '图片超过 16 MB，无法直接预览': 'Image exceeds 16 MB and cannot be previewed directly',
+  '可保存到手机用系统相册查看': 'Save it to your phone to view in the gallery app',
+  '文件不是有效的图片或已损坏': 'File is not a valid image or is corrupted',
+  '可保存到手机用其他应用检查或打开': 'Save it to your phone to inspect or open with another app',
+  '图片解码失败': 'Failed to decode image',
+  '该图片格式不受支持或数据损坏，可保存到手机查看':
+      'This image format is unsupported or corrupted. Save it to your phone to view.',
+  '图片文件为空': 'Image file is empty',
+  '无法在应用内预览空文件': 'Cannot preview an empty file in the app',
+  '图片读取失败': 'Failed to load image',
+  '请稍后重试或保存到手机查看': 'Please retry later or save it to your phone',
+  '收到分享内容': 'Shared content received',
+  '选择将分享的文本或文件填入当前会话，或回到首页选择其他会话。不会自动发送。':
+      'Insert the shared text or files into the current session, or return home to choose another session. Nothing will be sent automatically.',
+  '选择其他会话': 'Choose another session',
+  '填入当前会话': 'Insert into current session',
+  '已填入分享内容，跳过 {n} 个超限或超数量文件':
+      'Shared content inserted; skipped {n} oversized or excess file(s)',
+  '已填入分享内容，确认后再发送': 'Shared content inserted; review before sending',
+  '已选择 {n} 个文件': '{n} file(s) selected',
+  '选择要填入的会话': 'Choose a session to insert into',
+  '将分享内容填入新建任务的草稿': 'Insert shared content into a new task draft',
+  '会话': 'Session',
   // 账号↔电脑连线图重构（account-wiring-6）
   '后台在线': 'Background online',
   '在线 · 点按连接': 'Online · tap to connect',

@@ -14,6 +14,7 @@ import 'diff_viewer_page.dart';
 import 'file_preview.dart';
 import 'file_save.dart';
 import 'turn_model.dart';
+import 'workspace_image_preview_page.dart';
 
 /// 评审修复（2026-11-13）：文件名提取须同时切正/反斜杠——Windows
 /// 路径 split('/') 切不开，标题会回退成整条截断路径（8 行同形不可辨识）。
@@ -1049,6 +1050,15 @@ class FileSummaryCardState extends State<FileSummaryCard> {
     // 渲染半份内容。
     if (item != null && initialPath == null) {
       final path = '${item['path']}';
+      if (looksLikeImageFile(path)) {
+        final app = AppStateScope.of(context);
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => WorkspaceImagePreviewPage(path: path, app: app),
+          ),
+        );
+        return;
+      }
       final patches =
           listOf(item['patches'])
               ?.whereType<Map>()

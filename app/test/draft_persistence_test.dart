@@ -9,6 +9,7 @@ import 'package:zpocket/transport/channel_client.dart';
 import 'package:zpocket/transport/companion_client.dart';
 import 'package:zpocket/transport/rpc_frame_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zpocket/core/incoming_share.dart';
 import 'package:zpocket/core/theme.dart';
 import 'package:zpocket/state/app_state.dart';
 import 'package:zpocket/state/app_state_scope.dart';
@@ -1013,6 +1014,42 @@ void main() {
     final sent = app.sendTexts.length;
     expect(find.byKey(const ValueKey('collect-artifacts-input')), findsNothing);
     expect(app.sendTexts.length, sent, reason: '取消不再发第二条');
+  });
+
+  testWidgets('已有本地草稿 + 带 initialShare 打开会话（含延迟读取）合并保留双方文本', (tester) async {
+    final store = _GatedReadDraftStore();
+    final id = _id(session: 's-share');
+    await store.save(
+      ComposerDraft(
+        identity: id,
+        text: '已有本地草稿',
+        attachments: const [],
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        revision: 1,
+      ),
+    );
+    store.readGate = Completer<void>();
+    final app = _DraftApp(store);
+    await tester.pumpWidget(
+      AppStateScope(
+        app: app,
+        child: MaterialApp(
+          theme: buildAppTheme(),
+          home: ConversationPage(
+            key: ValueKey('share-merge-${identityHashCode(app)}'),
+            sessionId: 's-share',
+            title: '分享合并测试',
+            initialShare: const IncomingSharePayload(text: '来自分享的文本'),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    store.readGate!.complete();
+    await _pump(tester, 12);
+
+    expect(_input(tester), '已有本地草稿\n来自分享的文本');
+    expect(app.sendCalls, isEmpty, reason: '分享内容不得自动发送');
   });
 }
 

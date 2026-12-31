@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../core/incoming_share.dart';
 import '../notify/notification_service.dart';
 import '../platform/capabilities.dart';
 import '../transport/channel_client.dart';
@@ -1144,6 +1145,29 @@ class AppState extends ChangeNotifier {
   /// 'last_session'（最近更新的会话）——任务中心消费后清空；冷启动随
   /// launchArgs 进来，热启动由原生→Dart 推送 [handleShortcutAction]。
   String? pendingShortcutAction;
+
+  /// 系统分享接收（ACTION_SEND / ACTION_SEND_MULTIPLE）：原生已拷贝到
+  /// cache/shared_inbox/ 并做大小/数量上限；锁定态不消费，解锁后路由。
+  IncomingSharePayload? pendingIncomingShare;
+
+  /// 解析并挂起系统分享载荷（冷/热启动共用）。
+  void handleIncomingShare(dynamic raw) {
+    final payload = IncomingSharePayload.fromRaw(raw);
+    if (payload == null) return;
+    pendingIncomingShare = payload;
+    notifyListeners();
+  }
+
+  /// 消费待处理分享载荷：仅在完成装载且未处于应用锁锁定态时放行。
+  IncomingSharePayload? consumeIncomingShare() {
+    final payload = pendingIncomingShare;
+    if (payload == null) return null;
+    if (!canConsumeIncomingShare(loaded: loaded, appLocked: appLock.locked)) {
+      return null;
+    }
+    pendingIncomingShare = null;
+    return payload;
+  }
 
   /// 快捷入口动作归一（纯函数供测试）：非法值返回 null 不建挂起。
   static String? normalizeShortcutAction(String? raw) {
