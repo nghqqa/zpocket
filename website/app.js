@@ -1,26 +1,26 @@
 (() => {
   const RELEASE_DATA = {
-    version: '1.12.0',
+    version: '1.12.1',
     notes:
-      'ZPocket 独立演进功能：支持 Android 系统分享直接发给 ZPocket（文本/链接/最多10个文件，不自动发送）；工作区图片支持应用内双指缩放直读预览；设置页新增一键导出脱敏诊断日志。兼容 ZCode 桌面端 3.18.0–4.2.3。',
+      '稳定性加固与防回归版本：修复通知栏审批快捷动作轮询失效；将 Android 系统分享文件拷贝移至后台线程防卡顿；补齐 20 处跨异步 BuildContext 守卫与 UiPrefs 按键防错位装载；升级 CI 静态分析硬门禁与 Fork 契约回归测试。兼容 ZCode 桌面端 3.18.0–4.2.3。',
     assets: {
       'arm64-v8a': {
-        name: 'zpocket-1.12.0-arm64-v8a.apk',
+        name: 'zpocket-1.12.1-arm64-v8a.apk',
         size: '33.5 MB',
-        url: 'https://nghqqa.cn/updates/zpocket-1.12.0-arm64-v8a.apk',
-        sha256: 'c7c381de7dd8ccc22333bee884d5829062fe03b1d1df8c48081d6ee38576f256',
+        url: 'https://nghqqa.cn/updates/zpocket-1.12.1-arm64-v8a.apk',
+        sha256: '40fd9e4aa5e855ee248b7b6b831f637cad8a4e8f0c5163b709a51ce4ea9cc8bc',
       },
       'armeabi-v7a': {
-        name: 'zpocket-1.12.0-armeabi-v7a.apk',
-        size: '30.4 MB',
-        url: 'https://nghqqa.cn/updates/zpocket-1.12.0-armeabi-v7a.apk',
-        sha256: '053de5d9b055cc080e56b98276fc864cece83ff75c708863e37efcc37a2c913b',
+        name: 'zpocket-1.12.1-armeabi-v7a.apk',
+        size: '30.3 MB',
+        url: 'https://nghqqa.cn/updates/zpocket-1.12.1-armeabi-v7a.apk',
+        sha256: '11feaa59d520abab9e3d3829a3596d37dd988e65c1476c4a6473b731c639eeec',
       },
       'x86_64': {
-        name: 'zpocket-1.12.0-x86_64.apk',
+        name: 'zpocket-1.12.1-x86_64.apk',
         size: '36.1 MB',
-        url: 'https://nghqqa.cn/updates/zpocket-1.12.0-x86_64.apk',
-        sha256: '4868263fbcfc9e1abc431b3dbcd8a637991b2a5109c7dcf3477d246f83cb3b25',
+        url: 'https://nghqqa.cn/updates/zpocket-1.12.1-x86_64.apk',
+        sha256: '59d0d3a9ab48f31efa83ace3f14a456a91a83d49890758e772dd245e1b78f001',
       },
     },
   };
