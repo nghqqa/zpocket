@@ -8,7 +8,9 @@
 
 ---
 
-ZPocket 是 [ZCode](https://github.com/zai-org/ZCode) 桌面编程智能体的**安卓伴侣客户端**：在手机上查看任务、审批权限、浏览会话，并把 agent 产出的文件一键保存到手机。
+# ZPocket — ZCode 手机端 / 开源安卓客户端（Android APK）
+
+ZPocket 是 [ZCode](https://github.com/zai-org/ZCode) 桌面编程智能体的**开源安卓伴侣客户端（ZCode 手机端）**：在手机上查看任务、审批权限、浏览会话，并把 agent 产出的文件一键保存到手机。
 
 > 基于 [zcode-pocket](https://github.com/JZYLukis/zcode-pocket)（Apache-2.0）fork 而来，更新通道与产品方向独立维护。当前版本 v1.12.0（对齐 ZCode 桌面端 4.2.0，兼容 3.18.0–4.2.3）。
 
@@ -42,7 +44,7 @@ ZPocket 把这三件事搬进手机：连接桌面端后，任务状态实时可
 
 要求：Android 7.0+，桌面端已登录 [ZCode](https://github.com/zai-org/ZCode) 且手机使用同一账号。
 
-1. 下载最新 APK：`https://nghqqa.cn/updates/zpocket-<version>-arm64-v8a.apk`（绝大多数手机），或前往官网 [zpocket.nghqqa.cn](https://zpocket.nghqqa.cn)
+1. 下载最新 APK：`https://nghqqa.cn/updates/zpocket-<version>-arm64-v8a.apk`（绝大多数手机），或前往官网 [zpocket.nghqqa.cn](https://zpocket.nghqqa.cn/)（查看 [ZCode 安卓 APK 下载与配对指南](https://zpocket.nghqqa.cn/guides/zcode-android-download/)）
 2. 或在 App 内：**设置 → 关于 → 软件更新**（支持自动测速 / 自建 / GitHub 三档更新源）
 3. 首次使用：登录账号 → 从设备列表选择你的电脑（或扫码配对）
 4. 详细功能说明与各品牌后台保活指南请阅读 **[用户手册](docs/user-guide.md)**
