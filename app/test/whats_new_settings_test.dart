@@ -1,4 +1,4 @@
-// v1.12.0 更新说明（置顶/归档撤销、额度提示不再提醒、待办进度、附件类型；纯文字）+ v1.0.10 设置页瘦身（四组具象结构）+ 版本更新后首页「更新说明（精选截图）」弹层测试：
+// v1.12.1 更新说明（置顶/归档撤销、额度提示不再提醒、待办进度、附件类型；纯文字）+ v1.0.10 设置页瘦身（四组具象结构）+ 版本更新后首页「更新说明（精选截图）」弹层测试：
 // - normalizeReleaseSemver / decideWhatsNewAction 全边界（新装静默、升级首弹、已读不弹、开发版不弹）
 // - UiPrefs.lastSeenWhatsNewVersion 持久化往返
 // - SettingsPage 4 组精简结构 + SettingsAppearancePage + SettingsConversationPage + AboutZcodePocketPage
@@ -103,7 +103,7 @@ void main() {
       // 全新安装（无电脑无账号无历史记录）→ 静默记录，不打断配对
       expect(
         decideWhatsNewAction(
-          appVersion: '1.12.0-abcdef',
+          appVersion: '1.12.1-abcdef',
           lastSeenVersion: null,
           hasExistingSetup: false,
         ),
@@ -112,7 +112,7 @@ void main() {
       // 从旧版（无字段但已有配对电脑/账号）升级 → 弹一次
       expect(
         decideWhatsNewAction(
-          appVersion: '1.12.0-abcdef',
+          appVersion: '1.12.1-abcdef',
           lastSeenVersion: null,
           hasExistingSetup: true,
         ),
@@ -121,7 +121,7 @@ void main() {
       // 从旧版本记录升级 → 弹一次
       expect(
         decideWhatsNewAction(
-          appVersion: '1.12.0',
+          appVersion: '1.12.1',
           lastSeenVersion: '1.0.9',
           hasExistingSetup: false,
         ),
@@ -130,8 +130,8 @@ void main() {
       // 已看过本版 → 不再弹
       expect(
         decideWhatsNewAction(
-          appVersion: '1.12.0-abcdef',
-          lastSeenVersion: '1.12.0',
+          appVersion: '1.12.1-abcdef',
+          lastSeenVersion: '1.12.1',
           hasExistingSetup: true,
         ),
         WhatsNewAction.none,
@@ -160,20 +160,20 @@ void main() {
       final prefs = UiPrefs(storage: storage);
       await prefs.load();
       expect(prefs.lastSeenWhatsNewVersion, isNull);
-      await prefs.setLastSeenWhatsNewVersion('1.12.0');
-      expect(prefs.lastSeenWhatsNewVersion, '1.12.0');
+      await prefs.setLastSeenWhatsNewVersion('1.12.1');
+      expect(prefs.lastSeenWhatsNewVersion, '1.12.1');
 
       final reloaded = UiPrefs(storage: storage);
       await reloaded.load();
-      expect(reloaded.lastSeenWhatsNewVersion, '1.12.0');
+      expect(reloaded.lastSeenWhatsNewVersion, '1.12.1');
     });
 
     test('kCurrentWhatsNew 为纯文字说明（ZPocket 自研功能，无配图）', () {
-      expect(kCurrentWhatsNew.version, '1.12.0');
+      expect(kCurrentWhatsNew.version, '1.12.1');
       final withShots = kCurrentWhatsNew.highlights
           .where((h) => h.hasScreenshot)
           .toList();
-      expect(withShots, isEmpty, reason: '1.12.0 没有配图，不借用上游旧截图');
+      expect(withShots, isEmpty, reason: '1.12.1 没有配图，不借用上游旧截图');
       expect(kCurrentWhatsNew.highlights, hasLength(3));
       for (final item in kCurrentWhatsNew.highlights) {
         expect(item.iconName, isNotEmpty);
@@ -184,9 +184,9 @@ void main() {
       expect(
         kCurrentWhatsNew.highlights.map((h) => h.title),
         containsAll([
-          '系统分享直接发给 ZPocket',
-          '工作区图片应用内直读预览',
-          '脱敏诊断日志一键导出',
+          '通知栏审批快捷动作修复',
+          '系统分享移至后台线程防卡顿',
+          '多页面异步安全与配置加载防错位',
         ]),
       );
     });
@@ -286,7 +286,7 @@ void main() {
       Navigator.of(tester.element(find.byType(SettingsConversationPage))).pop();
       await tester.pumpAndSettle();
 
-      // 进「关于」页，可随时打开「本版更新说明」；1.12.0 为纯文字说明，
+      // 进「关于」页，可随时打开「本版更新说明」；1.12.1 为纯文字说明，
       // 不借用上游旧截图。
       final aboutTile = find.byKey(const ValueKey('settings-about'));
       await tester.scrollUntilVisible(aboutTile, 200);
@@ -298,13 +298,13 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('about-whats-new')));
       await tester.pumpAndSettle();
       expect(find.byType(WhatsNewSheet), findsOneWidget);
-      expect(find.text('已更新到 v1.12.0'), findsOneWidget);
+      expect(find.text('已更新到 v1.12.1'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('whats-new-shot-0')),
         findsNothing,
         reason: '没有配图就不该出现配图卡',
       );
-      expect(find.text('系统分享直接发给 ZPocket'), findsOneWidget);
+      expect(find.text('通知栏审批快捷动作修复'), findsOneWidget);
 
       // 切 EN + 320dp + 1.3x 校验 WhatsNewSheet 与 SettingsPage 零溢出零缺译
       L10n.setTestLocale('en-US');
@@ -317,7 +317,7 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 
       await tester.pumpAndSettle();
-      expect(find.text('Updated to v1.12.0'), findsOneWidget);
+      expect(find.text('Updated to v1.12.1'), findsOneWidget);
       expect(tester.takeException(), isNull);
       expect(L10n.missingTranslations, isEmpty);
 
@@ -339,7 +339,7 @@ void main() {
     ) async {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('companion/appinfo'),
-        (_) async => {'versionName': '1.12.0-abcdef12'},
+        (_) async => {'versionName': '1.12.1-abcdef12'},
       );
       addTearDown(() {
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -384,7 +384,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 80));
       }
       expect(find.byType(WhatsNewSheet), findsNothing);
-      expect(prefs1.lastSeenWhatsNewVersion, '1.12.0');
+      expect(prefs1.lastSeenWhatsNewVersion, '1.12.1');
 
       // 2) 重建首页：已读同版本绝不再弹
       await tester.pumpWidget(const SizedBox.shrink());
@@ -426,7 +426,7 @@ void main() {
       for (var i = 0; i < 8; i++) {
         await tester.pump(const Duration(milliseconds: 80));
       }
-      expect(prefs2.lastSeenWhatsNewVersion, '1.12.0');
+      expect(prefs2.lastSeenWhatsNewVersion, '1.12.1');
       expect(find.byType(WhatsNewSheet), findsNothing);
 
       // 模拟首次配对完成切入 TaskCenterPage：不得弹出更新说明
@@ -531,7 +531,7 @@ void main() {
       FlutterSecureStorage.setMockInitialValues({'real_secret_sentinel': 'keep'});
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         const MethodChannel('companion/appinfo'),
-        (_) async => {'versionName': '1.12.0-abcdef12'},
+        (_) async => {'versionName': '1.12.1-abcdef12'},
       );
       addTearDown(() {
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -568,7 +568,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: buildAppTheme(Brightness.light),
-          home: const AboutZcodePocketPage(versionOverride: '1.12.0'),
+          home: const AboutZcodePocketPage(versionOverride: '1.12.1'),
         ),
       );
       await tester.pumpAndSettle();

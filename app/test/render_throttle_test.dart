@@ -318,22 +318,26 @@ void main() {
     tester.view.physicalSize = const Size(375, 806);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
-    final threeDaysAgo = DateTime.now().subtract(const Duration(days: 3));
+    final now = DateTime.now();
+    // 选与 now 同年且非今天的日期，避免 1 月 1–3 日减 3 天跨回去年导致断言失效。
+    final sameYearOtherDay = (now.month == 1 && now.day == 1)
+        ? DateTime(now.year, 1, 2, 12)
+        : DateTime(now.year, 1, 1, 12);
     final app = _ThrottleApp(
       [
         {'rowId': 2, 'kind': 'userInput', 'text': '什么时候'},
         {'rowId': 3, 'kind': 'assistantText', 'state': 'complete', 'text': '结论在此'},
       ],
-      // createdAt=今年 3 天前 → 「M月d日」档。
+      // createdAt=今年非今天 → 「M月d日」档。
       headerExtra: {
-        'createdAt': threeDaysAgo.millisecondsSinceEpoch,
+        'createdAt': sameYearOtherDay.millisecondsSinceEpoch,
         'entityId': 'ent-1',
       },
     );
     await tester.pumpWidget(_host(app));
     await _settle(tester);
     expect(
-      find.text('${threeDaysAgo.month}月${threeDaysAgo.day}日'),
+      find.text('${sameYearOtherDay.month}月${sameYearOtherDay.day}日'),
       findsOneWidget,
       reason: '今年非今天=「M月d日」',
     );

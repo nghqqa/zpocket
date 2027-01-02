@@ -1,4 +1,4 @@
-# ZPocket 用户手册（v1.12.0）
+# ZPocket 用户手册（v1.12.1）
 
 > ZPocket 是 [ZCode](https://github.com/zai-org/ZCode) 桌面编程智能体的安卓伴侣客户端（基于 `zcode-pocket` Apache-2.0 分支演进）。本手册面向日常手机端使用，涵盖多电脑连线、配对连接、通知快捷审批、文件保存、用量速览、福利中心与隐私安全。
 

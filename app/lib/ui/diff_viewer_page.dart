@@ -170,6 +170,7 @@ class _DiffViewerPageState extends State<DiffViewerPage> {
       }
       return;
     }
+    if (!mounted) return;
     final safeCount = listOf(preview?['safeFiles'])?.length ?? 0;
     final ok = await showDialog<bool>(
       context: context,

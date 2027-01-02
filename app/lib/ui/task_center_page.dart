@@ -5337,6 +5337,7 @@ Future<void> _createProjectFlow(
   if (name == null || name.isEmpty) {
     return;
   }
+  if (!sheetCtx.mounted) return;
   // 名字已定：关掉 sheet，创建/切换全程挂可取消进度对话框（真实 RPC
   // 最长 45s，原实现零反馈且无法中断）。navigator/messenger 必须先捕
   // 获——sheetCtx 随 sheet 退场动画卸载，进度层挂 Navigator 上下文。
@@ -5361,6 +5362,7 @@ Future<void> _createProjectFlow(
     navigator.removeRoute(route);
   }
 
+  if (!navigator.mounted) return;
   progressOpen = true;
   progressRoute = DialogRoute<void>(
     context: navigator.context,

@@ -3,6 +3,23 @@
 本文件记录用户可感知的版本变化与升级注意事项。格式参考 Keep a Changelog；
 版本语义为 SemVer，build 码为 `YYYYMMDDNN`，发布窗口内打 `v<版本>` tag。
 
+## [1.12.1] - 2027-01-02
+
+稳定性加固与防回归工程防线版本：修复长期迭代与上游合并引入的通知栏审批轮询失效、异步上下文崩溃面、Android 系统分享主线程 I/O 阻塞等隐患，并建立静态分析错误级硬门禁与 Fork 契约回归套件（兼容 ZCode 桌面端 3.18.0–4.2.3）。
+
+### Fixed
+
+- **通知栏审批快捷动作轮询修复**：修复 `NotificationService.hasActiveApprovals` 将 Record 元组直接与 `NotifyChannel.approvals` 比较（恒为 `false`）导致通知栏「批准 / 拒绝 / 快捷回复」3 秒意图消费轮询从未启动的缺陷。
+- **Android 系统分享移至后台线程**：将 `MainActivity` 中 `ACTION_SEND` / `ACTION_SEND_MULTIPLE` 的大文件拷贝与过期缓存清理移至单线程后台执行器（冷启动无阻塞等待回调、热启动覆盖前清理旧临时文件），避免分享多文件或慢速内容提供方时阻塞主线程触发 ANR。
+- **异步 `BuildContext` 与生命周期加固**：补齐应用内更新流、Diff 回滚确认、排队消息编辑、缓存清理、用量重置弹层、工作流产物收集与搜索定位等 20 处跨 `await` 上下文 `mounted` 守卫；`AppState` 统一覆写 `notifyListeners()` 在 `dispose()` 后安全短路；修复 `update_download` 非 Future `await` 与 `app_lock_gate` `finally` 控制流问题。
+- **跨年测试日期稳定性**：修复 `render_throttle_test` 在每年 1 月 1–3 日减去 3 天跨回去年导致「今年非今天」日期格式断言失败的问题。
+
+### Changed
+
+- **偏好存储按键映射防错位**：重构 `UiPrefs.load()` 从 38 项位置下标数组改为按键名并行读取 `Map<String, String?>`，彻底消除合并上游新键时的全段错位风险，并统一 `loaded` / `isLoaded` 单一状态源。
+- **统一诊断日志管线**：将营销与验证码模块的 17 处裸 `print()` 替换为 `debugPrint()`，统一纳入脱敏诊断日志缓冲并禁止生产代码继续引入裸 `print()`。
+- **CI 防回归硬门禁与 Fork 契约测试**：在 `analysis_options.yaml` 中将 `unrelated_type_equality_checks`、`use_build_context_synchronously`、`await_only_futures`、`control_flow_in_finally`、`cancel_subscriptions`、`close_sinks`、`overridden_fields`、`avoid_print` 等 9 条高危规则升级为 `error`；CI 接入 `tools/l10n_missing.py --check` 防止漏译与重复键反弹；新增 `zpocket_fork_invariants_test.dart` 锁定 ZPocket 独有能力不变量。
+
 ## [1.12.0] - 2026-12-31
 
 ZPocket 独立演进功能版：新增系统分享接收、工作区图片直读预览与脱敏诊断日志导出，进一步完善手机端高频协作与排障闭环（兼容 ZCode 桌面端 3.18.0–4.2.3）。

@@ -73,10 +73,13 @@ jobs:
       - name: Compile check (release, artifact discarded)
         run: flutter build apk --release --target-platform android-arm64
 
-  # 注释内部引用守卫：仓库内不得引用不存在的内部文档/审查编号。
+  # 注释内部引用守卫 + 英文词条门禁：仓库内不得引用不存在的内部文档/审查编号，
+  # UI 中文静态词条不得漏译或重复定义。
   internal-refs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Check comments for internal references
         run: python3 .github/scripts/check_internal_refs.py . --check
+      - name: Check l10n exact keys and duplicates
+        run: python3 tools/l10n_missing.py --check

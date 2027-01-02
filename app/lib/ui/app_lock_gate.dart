@@ -177,21 +177,20 @@ class _LockScreenState extends State<_LockScreen> {
     } on Object {
       // 对抗审查发现 变体：salt 非法等异常不得让按钮永久"验证中"。
       r = false;
-    } finally {
-      if (!mounted) return;
-      setState(() {
-        _verifying = false;
-        if (r == true) {
-          _pinCtrl.clear();
-        } else if (r is int && r > 0) {
-          _pinCtrl.clear();
-          _error = tr('尝试次数过多，请稍后再试');
-        } else {
-          _pinCtrl.clear();
-          _error = tr('PIN 码不正确');
-        }
-      });
     }
+    if (!mounted) return;
+    setState(() {
+      _verifying = false;
+      if (r == true) {
+        _pinCtrl.clear();
+      } else if (r is int && r > 0) {
+        _pinCtrl.clear();
+        _error = tr('尝试次数过多，请稍后再试');
+      } else {
+        _pinCtrl.clear();
+        _error = tr('PIN 码不正确');
+      }
+    });
   }
 
   Future<void> _openSecuritySettings() async {

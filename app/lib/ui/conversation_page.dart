@@ -4039,7 +4039,7 @@ class _ConversationPageState extends State<ConversationPage> {
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted || navigation != _searchNavigationId) return;
       final first = _searchTargetKey.currentContext;
-      if (first != null) {
+      if (first != null && first.mounted) {
         await Scrollable.ensureVisible(
           first,
           alignment: 0.35,
@@ -4049,7 +4049,7 @@ class _ConversationPageState extends State<ConversationPage> {
       await Future<void>.delayed(const Duration(milliseconds: 320));
       if (!mounted || navigation != _searchNavigationId) return;
       final settled = _searchTargetKey.currentContext;
-      if (settled != null) {
+      if (settled != null && settled.mounted) {
         await Scrollable.ensureVisible(
           settled,
           alignment: 0.35,

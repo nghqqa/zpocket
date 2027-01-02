@@ -151,7 +151,7 @@ class UpdateDownload {
       await target.writeAsBytes([], flush: true);
       received = 0;
     }
-    final sink = await target.openWrite(
+    final sink = target.openWrite(
       mode: resumed ? FileMode.append : FileMode.write,
     );
     var lastNotify = DateTime.fromMillisecondsSinceEpoch(0);

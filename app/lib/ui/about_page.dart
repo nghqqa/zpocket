@@ -442,7 +442,7 @@ class _AboutZcodePocketPageState extends State<AboutZcodePocketPage> {
     await app.notifyStore?.clearLedger();
     sharedExternalQuotaClient.clearCache();
     sharedStartPlanDirectClient.clearCache();
-    if (!mounted) return;
+    if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(tr('已清除本地缓存'))),
     );
@@ -502,8 +502,8 @@ class _AboutZcodePocketPageState extends State<AboutZcodePocketPage> {
     );
     final fileName = formatDiagnosticLogFileName(DateTime.now());
     final bytes = Uint8List.fromList(utf8.encode(content));
-    final messenger = ScaffoldMessenger.of(context);
     if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
     await shareBytesAsFile(context, fileName, bytes);
     if (!mounted) return;
     messenger.showSnackBar(

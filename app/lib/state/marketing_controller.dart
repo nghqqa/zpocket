@@ -365,15 +365,13 @@ class MarketingController extends ChangeNotifier {
       client = await _clientFor(accountId);
       if (!isEnabled || gen != _featureGen) return;
       // marketing-diag-1：拉取起点（账号哈希前 8 位，无 PII）。
-      // ignore: avoid_print
-      print(
+      debugPrint(
         '[marketing] pull 发起 acc=${accountId.hashCode.toRadixString(16).padLeft(8, '0')}',
       );
       final snapshot = await client.touch();
       if (!isEnabled || gen != _featureGen) return;
       succeeded = true;
-      // ignore: avoid_print
-      print(
+      debugPrint(
         '[marketing] pull 成功 candidates=${snapshot.deliveries.where((d) => d.claimable).length} '
         'suppressed=${_suppressed.length}',
       );
@@ -418,17 +416,14 @@ class MarketingController extends ChangeNotifier {
       }
     } on RelayV2AuthRequired {
       // 凭据缺失/失效：不出卡不报错（账号管理有自己的引导）。
-      // ignore: avoid_print
-      print('[marketing] pull 失败=AuthRequired');
+      debugPrint('[marketing] pull 失败=AuthRequired');
     } on MarketingUnavailable catch (e) {
       // 增益面：静默保旧卡（marketing-diag-1：失败原因上 logcat）。
-      // ignore: avoid_print
-      print('[marketing] pull 失败=$e');
+      debugPrint('[marketing] pull 失败=$e');
     } catch (e) {
       // 未知异常同静默——首页永不因营销卡抛错（含 provider 抛错，
       // 审查发现：不得让 pulling 卡死或异常裸奔）。
-      // ignore: avoid_print
-      print('[marketing] pull 未知异常=$e');
+      debugPrint('[marketing] pull 未知异常=$e');
     } finally {
       client?.close();
       if (!isEnabled || gen != _featureGen) {
@@ -542,8 +537,7 @@ class MarketingController extends ChangeNotifier {
       if (!isEnabled || gen != _featureGen) return;
       // 真机取证打点（marketing-native-captcha-2）：只记阶段/业务码/长度
       // 与服务端已本地化文案，不记 proof/令牌。
-      // ignore: avoid_print
-      print('[marketing] claim 验证配置就绪 region=${config.region}');
+      debugPrint('[marketing] claim 验证配置就绪 region=${config.region}');
       stage = 'verify';
       if (!identical(card, current)) return;
       final proof = await captchaLauncher(
@@ -552,8 +546,7 @@ class MarketingController extends ChangeNotifier {
       if (!isEnabled || gen != _featureGen) return;
       // 用户主动取消不是错误，也不能发 claim。
       if (proof == null || proof.verifyParam.trim().isEmpty) {
-        // ignore: avoid_print
-        print('[marketing] claim 验证取消/无 proof——不提交');
+        debugPrint('[marketing] claim 验证取消/无 proof——不提交');
         return;
       }
       // 验证结束后重新核对卡、总开关与账号，防止长 await 期间上下文变化或停用。
@@ -569,8 +562,7 @@ class MarketingController extends ChangeNotifier {
         captchaRegion: proof.region,
       );
       if (!isEnabled || gen != _featureGen) return;
-      // ignore: avoid_print
-      print(
+      debugPrint(
         '[marketing] claim 返回 success=${result.success} '
         'code=${result.code} terminal=${result.terminal} '
         '权益=${result.entitlements.map((e) => e.showName).toList()} '
@@ -593,14 +585,12 @@ class MarketingController extends ChangeNotifier {
       }
     } on TimeoutException {
       if (!isEnabled || gen != _featureGen) return;
-      // ignore: avoid_print
-      print('[marketing] claim 阶段=$stage 超时');
+      debugPrint('[marketing] claim 阶段=$stage 超时');
       errorKind = MarketingClaimError.verification;
       notifyListeners();
     } on MarketingCaptchaRejected catch (e) {
       if (!isEnabled || gen != _featureGen) return;
-      // ignore: avoid_print
-      print(
+      debugPrint(
         '[marketing] claim 验证被拒 http=${e.httpStatus} '
         'code=${e.code} 文案=${e.message}',
       );
@@ -611,8 +601,7 @@ class MarketingController extends ChangeNotifier {
       if (!isEnabled || gen != _featureGen) return;
       // 服务端明确拒绝（已读业务信封）：终态码收卡，其余卡面可重试——
       // 与 2xx 信封内的 code 分支同口径，不误报「结果未知」。
-      // ignore: avoid_print
-      print(
+      debugPrint(
         '[marketing] claim 被服务端拒绝 http=${e.httpStatus} '
         'code=${e.code} 文案=${e.message}',
       );
@@ -630,8 +619,7 @@ class MarketingController extends ChangeNotifier {
       notifyListeners();
     } on MarketingUnavailable catch (e) {
       if (!isEnabled || gen != _featureGen) return;
-      // ignore: avoid_print
-      print('[marketing] claim 不可用 submitted=$submitted 阶段=$stage $e');
+      debugPrint('[marketing] claim 不可用 submitted=$submitted 阶段=$stage $e');
       // 配置/验证阶段尚未提交，不得误报「领取结果未知」。
       errorKind = submitted
           ? MarketingClaimError.uncertain
@@ -639,8 +627,7 @@ class MarketingController extends ChangeNotifier {
       notifyListeners();
     } catch (e) {
       if (!isEnabled || gen != _featureGen) return;
-      // ignore: avoid_print
-      print('[marketing] claim 未知异常 submitted=$submitted 阶段=$stage $e');
+      debugPrint('[marketing] claim 未知异常 submitted=$submitted 阶段=$stage $e');
       errorKind = submitted
           ? MarketingClaimError.uncertain
           : MarketingClaimError.verification;

@@ -453,8 +453,9 @@ class _MemStorage extends FlutterSecureStorage {
 class _GateApp extends AppState {
   _GateApp(this.prefs);
   final UiPrefs prefs;
+  final AppLockController _lock = AppLockController();
   @override
   UiPrefs get uiPrefs => prefs;
   @override
-  late final AppLockController appLock = AppLockController();
+  AppLockController get appLock => _lock;
 }

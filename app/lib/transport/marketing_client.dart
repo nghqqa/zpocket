@@ -4,6 +4,8 @@ import 'dart:io' as io;
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import 'protocol_drift.dart';
 import 'relay_v2.dart' show RelayV2AuthRequired, relayV2MaxHttpResponseBytes;
 
@@ -166,8 +168,7 @@ class MarketingApiClient {
     final rawDeliveries = data['deliveries'];
     // marketing-diag-1：真机无卡取证——成功路径也打响应摘要（原始
     // deliveries 截断 800 字符；无 PII，campaign/plan id 属服务端数据）。
-    // ignore: avoid_print
-    print(
+    debugPrint(
       '[marketing] touch seq=$seq lang=${data['language']} '
       'deliveries=${rawDeliveries is List ? rawDeliveries.length : '非List'} '
       'raw=${_clip(rawDeliveries)}',
@@ -194,8 +195,7 @@ class MarketingApiClient {
       final parsed = _parseDelivery(raw);
       if (parsed == null) {
         dropped++;
-        // ignore: avoid_print
-        print('[marketing] 投放被拒收：${_clip(raw)}');
+        debugPrint('[marketing] 投放被拒收：${_clip(raw)}');
         continue;
       }
       // 官方按 resource_position 去重只留首条（positions Set）。
@@ -205,8 +205,7 @@ class MarketingApiClient {
       }
       deliveries.add(parsed);
     }
-    // ignore: avoid_print
-    print('[marketing] touch 解析完成 保留=${deliveries.length} 丢弃=$dropped');
+    debugPrint('[marketing] touch 解析完成 保留=${deliveries.length} 丢弃=$dropped');
     return MarketingTouchSnapshot(
       serverTimeMs: (serverTime * 1000).round(),
       language: '${data['language'] ?? ''}',

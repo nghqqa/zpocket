@@ -117,11 +117,18 @@ class AppState extends ChangeNotifier {
     this.uiPrefs.addListener(_onUiPrefsChangedForHomeLive);
   }
 
-  /// 交给注册表的通知回调：其档案重载等在途操作可能在宿主销毁后才收尾，
   /// 已销毁的 ChangeNotifier 再 notifyListeners 会触发断言（发布包为空
-  /// 操作，调试/测试包会抛）。
+  /// 操作，调试/测试包会抛）；统一在覆写处兜底，防止任意异步回调在
+  /// dispose() 后触发异常。
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  /// 交给注册表的通知回调：委托给统一带 _disposed 保护的 notifyListeners。
   void _notifyIfAlive() {
-    if (!_disposed) notifyListeners();
+    notifyListeners();
   }
 
   late bool _lastShowOtherComputers;

@@ -81,10 +81,8 @@ class _SyncBridge implements BridgeSession {
 }
 
 class _SyncApp extends AppState {
-  _SyncApp(this.recorder) : uiPrefs = UiPrefs(storage: _MemStorage());
+  _SyncApp(this.recorder) : super(uiPrefs: UiPrefs(storage: _MemStorage()));
   final _RecordingChannels recorder;
-  @override
-  final UiPrefs uiPrefs;
   @override
   BridgeSession? get bridge => _SyncBridge(recorder);
 }

@@ -142,7 +142,11 @@ class QueueStrip extends StatelessWidget {
                           ],
                         ),
                       );
-                      controller.dispose();
+                      Future<void>.delayed(
+                        const Duration(milliseconds: 400),
+                        controller.dispose,
+                      );
+                      if (!context.mounted) return;
                       if (text != null && text.isNotEmpty) {
                         await _action(
                           context,

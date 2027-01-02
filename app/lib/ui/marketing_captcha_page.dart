@@ -373,8 +373,7 @@ class _MarketingCaptchaPageState extends State<MarketingCaptchaPage> {
   /// 诊断日志（marketing-native-captcha-2 真机取证）：只记阶段、错误码与
   /// 长度，不记 proof；控制台输出经 [redactCaptchaLog] 打码。
   void _log(String line) {
-    // ignore: avoid_print
-    print('[marketing] [captcha] $line');
+    debugPrint('[marketing] [captcha] $line');
   }
 
   void _succeed(String param) {

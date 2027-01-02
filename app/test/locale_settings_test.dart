@@ -37,9 +37,7 @@ class _MemStorage extends FlutterSecureStorage {
 }
 
 class _LocaleApp extends AppState {
-  _LocaleApp(this.uiPrefs);
-  @override
-  final UiPrefs uiPrefs;
+  _LocaleApp(UiPrefs prefs) : super(uiPrefs: prefs);
 }
 
 void main() {

@@ -45,7 +45,7 @@ Future<void> checkAndPrompt(BuildContext context, {bool manual = false}) async {
       updateSource: app.uiPrefs.updateSource,
     );
   } catch (_) {
-    if (manual) {
+    if (manual && context.mounted) {
       _snack(context, tr('检查更新失败，请稍后再试'));
     }
     return;
@@ -55,11 +55,11 @@ Future<void> checkAndPrompt(BuildContext context, {bool manual = false}) async {
   final currentVersion = await _currentVersionName();
   if (currentVersion == null) {
     // 版本获取失败≠无更新（不得谎报"已是最新"）。
-    if (manual) _snack(context, tr('检查更新失败，请稍后再试'));
+    if (manual && context.mounted) _snack(context, tr('检查更新失败，请稍后再试'));
     return;
   }
   if (!isNewerVersion(info.version, currentVersion)) {
-    if (manual) _snack(context, tr('已是最新版本'));
+    if (manual && context.mounted) _snack(context, tr('已是最新版本'));
     return;
   }
 
@@ -156,6 +156,7 @@ Future<void> _runUpdate(BuildContext context, UpdateInfo info) async {
   // 移动数据先问流量（~31MB）。
   final netType = await _invoke<String>('networkType') ?? 'other';
   if (netType == 'cellular') {
+    if (!context.mounted) return;
     final ok = await showConfirmDialog(
       context,
       title: tr('使用移动数据下载？'),
@@ -196,6 +197,7 @@ Future<void> _downloadAndInstall(
   final downloader = UpdateDownload();
   var failed = false;
   var cancelled = false;
+  if (!context.mounted) return;
   await showDialog<void>(
     context: context,
     barrierDismissible: false,

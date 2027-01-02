@@ -186,7 +186,10 @@ class UiPrefs extends ChangeNotifier {
 
   /// 任务主页折叠组键集合。
   Set<String> _homeCollapsedGroups = {};
-  bool loaded = false;
+
+  /// 与 [isLoaded] 共享同一底层标记，避免测试或门闩读到分裂状态。
+  bool get loaded => _loadedFlag;
+  set loaded(bool value) => _loadedFlag = value;
 
   bool get showToolCalls => _showToolCalls;
 
@@ -277,101 +280,99 @@ class UiPrefs extends ChangeNotifier {
     return _loadInFlight ??= _loadOnce();
   }
 
+  static const List<String> _loadKeys = <String>[
+    _keyShowToolCalls,
+    _keyLastModel,
+    _keyLastThought,
+    _keyAlertsEnabled,
+    _keyMuteApprovals,
+    _keyMuteTasks,
+    _keyMuteGoals,
+    _keyFollowupMode,
+    _keyVoiceApiKey,
+    _keyVoiceRefine,
+    _keyVoiceApiProvider,
+    _keyThemeMode,
+    _keyLocalePreference,
+    _keyCodeHighlight,
+    _keyQuotaReminders,
+    _keyAskAutoResolution,
+    _keyHomeCollapsedGroups,
+    _keyProjectOrders,
+    _keyShowOtherComputers,
+    _keyFabMenuHintShown,
+    _keyDualPaneCollapsed,
+    _keyAppLockMode,
+    _keyAppLockAutoLockSeconds,
+    _keyAppLockSecureFlag,
+    _keyAppLockPinSalt,
+    _keyAppLockPinHash,
+    _keyUpdateInAppEnabled,
+    _keyUpdateLastCheckAt,
+    _keyUpdateSource, // ZPocket 双通道更新源（v1.3.0 起）
+    _keyAppLockPinMaterial,
+    _keyTaskHeadsUp,
+    _keyQrPreviewMode,
+    _keyExternalQuotas,
+    _keyUsageQuickLayout,
+    _keyOfficialQuotaCache,
+    _keyLastSeenWhatsNewVersion,
+    _keyNotifyWelfare,
+    _keyWelfareEnabled,
+  ];
+
   Future<void> _loadOnce() async {
     try {
-    try {
-      // （历史注释：曾为 16 键串行 await；现 28 键并行读）（每键一次平台
-      // 通道+Keystore 解密往返）阻塞启动链——Future.wait 并行读（键间
-      // 无顺序依赖），解码与默认值语义不变。
-      // 对抗审查发现：任一键读取异常不得让全部偏好回默认（应用锁静默
-      // 关闭的 fail-open 面）——逐键捕获为 null（null=默认值语义不变）。
-      final readFutures = <Future<String?>>[
-        _storage.read(key: _keyShowToolCalls), // 0
-        _storage.read(key: _keyLastModel), // 1
-        _storage.read(key: _keyLastThought), // 2
-        _storage.read(key: _keyAlertsEnabled), // 3
-        _storage.read(key: _keyMuteApprovals), // 4
-        _storage.read(key: _keyMuteTasks), // 5
-        _storage.read(key: _keyMuteGoals), // 6
-        _storage.read(key: _keyFollowupMode), // 7
-        _storage.read(key: _keyVoiceApiKey), // 8
-        _storage.read(key: _keyVoiceRefine), // 9
-        _storage.read(key: _keyVoiceApiProvider), // 10
-        _storage.read(key: _keyThemeMode), // 11
-        _storage.read(key: _keyLocalePreference), // 12
-        _storage.read(key: _keyCodeHighlight), // 13
-        _storage.read(key: _keyQuotaReminders), // 14
-        _storage.read(key: _keyAskAutoResolution), // 15
-        _storage.read(key: _keyHomeCollapsedGroups), // 16
-        _storage.read(key: _keyProjectOrders), // 17
-        _storage.read(key: _keyShowOtherComputers), // 18
-        _storage.read(key: _keyFabMenuHintShown), // 19
-        _storage.read(key: _keyDualPaneCollapsed), // 20
-        _storage.read(key: _keyAppLockMode), // 21
-        _storage.read(key: _keyAppLockAutoLockSeconds), // 22
-        _storage.read(key: _keyAppLockSecureFlag), // 23
-        _storage.read(key: _keyAppLockPinSalt), // 24
-        _storage.read(key: _keyAppLockPinHash), // 25
-        _storage.read(key: _keyUpdateInAppEnabled), // 26
-        _storage.read(key: _keyUpdateLastCheckAt), // 27
-        _storage.read(key: _keyUpdateSource), // 28（ZPocket 双通道更新源，v1.3.0 起占用）
-        // 单键材料：必须排在既有键之后（reads 按位置索引——插在
-        // 中间会让 26/27 错位读到材料键，更新开关/时间戳被破坏）。
-        _storage.read(key: _keyAppLockPinMaterial), // 29（上游 v1.0.7 应用锁材料原子化）
-        _storage.read(key: _keyTaskHeadsUp), // 30（上游 v1.0.9 任务完成横幅）
-        _storage.read(key: _keyQrPreviewMode), // 31（上游 v1.0.9 扫码预览模式）
-        _storage.read(key: _keyExternalQuotas), // 32（上游 v1.0.10 外部订阅额度）
-        _storage.read(key: _keyUsageQuickLayout), // 33（上游 v1.0.10 用量速览布局）
-        _storage.read(key: _keyOfficialQuotaCache), // 34（上游 v1.0.10 官方额度缓存）
-        _storage.read(key: _keyLastSeenWhatsNewVersion), // 35（上游 v1.0.10 更新说明版本）
-        _storage.read(key: _keyNotifyWelfare), // 36（上游 v1.0.11 官方福利提醒）
-        // 上游 v1.1.0 官方福利总开关在其仓库占 36；ZPocket 的 28 被
-        // updateSource 占用、其后整体顺延一位，故落 37（上游 36 + 1）。
-        _storage.read(key: _keyWelfareEnabled), // 37（上游 v1.1.0 官方福利功能总开关）
-      ];
-      final reads = await Future.wait(
-        readFutures.map(
-          (f) => f.catchError((_) => null as String?),
-        ),
+      // 按键名并行读回 Map<String, String?>：避免历史位置下标数组在合并上游
+      // 新键时错位读错偏好；任一键异常单键回退 null，不导致整体 fail-open。
+      final entries = await Future.wait(
+        _loadKeys.map((key) async {
+          try {
+            return MapEntry(key, await _storage.read(key: key));
+          } catch (_) {
+            return MapEntry<String, String?>(key, null);
+          }
+        }),
       );
-      final raw = reads[0];
+      final reads = Map<String, String?>.fromEntries(entries);
+      final raw = reads[_keyShowToolCalls];
       if (raw != null) _showToolCalls = raw == 'true';
-      _lastModel = reads[1];
-      _lastThought = reads[2];
-      final alerts = reads[3];
+      _lastModel = reads[_keyLastModel];
+      _lastThought = reads[_keyLastThought];
+      final alerts = reads[_keyAlertsEnabled];
       if (alerts != null) _alertsEnabled = alerts == 'true';
-      _muteApprovals = reads[4] == 'true';
-      _muteTasks = reads[5] == 'true';
-      _muteGoals = reads[6] == 'true';
-      final fm = reads[7];
+      _muteApprovals = reads[_keyMuteApprovals] == 'true';
+      _muteTasks = reads[_keyMuteTasks] == 'true';
+      _muteGoals = reads[_keyMuteGoals] == 'true';
+      final fm = reads[_keyFollowupMode];
       if (fm == 'guide') _followupMode = 'guide';
-      _voiceApiKey = reads[8];
-      _voiceRefineEnabled = reads[9] != 'false';
-      final vp = reads[10];
+      _voiceApiKey = reads[_keyVoiceApiKey];
+      _voiceRefineEnabled = reads[_keyVoiceRefine] != 'false';
+      final vp = reads[_keyVoiceApiProvider];
       if (vp != null && vp.isNotEmpty) _voiceApiProvider = vp;
-      final tm = reads[11];
+      final tm = reads[_keyThemeMode];
       if (tm == 'light' || tm == 'dark') _themeMode = tm!;
-      final locale = reads[12];
+      final locale = reads[_keyLocalePreference];
       if (locale == 'zh-CN' || locale == 'en-US') {
         _localePreference = locale!;
       }
-      _codeHighlightEnabled = reads[13] != 'false';
-      _showOtherComputers = reads[18] == 'true';
-      _fabMenuHintShown = reads[19] == 'true';
-      _dualPaneCollapsed = reads[20] == 'true';
-      final alm = reads[21];
+      _codeHighlightEnabled = reads[_keyCodeHighlight] != 'false';
+      _showOtherComputers = reads[_keyShowOtherComputers] == 'true';
+      _fabMenuHintShown = reads[_keyFabMenuHintShown] == 'true';
+      _dualPaneCollapsed = reads[_keyDualPaneCollapsed] == 'true';
+      final alm = reads[_keyAppLockMode];
       if (alm == 'system' || alm == 'pin') _appLockMode = alm!;
-      final alsec = reads[22];
+      final alsec = reads[_keyAppLockAutoLockSeconds];
       if (alsec != null) {
         final v = int.tryParse(alsec);
         if (v != null && v >= 0 && v <= 3600) _appLockAutoLockSeconds = v;
       }
       // 缺省 true（防泄露默认开）；显式 'false' 才关。
-      _appLockSecureFlag = reads[23] != 'false';
+      _appLockSecureFlag = reads[_keyAppLockSecureFlag] != 'false';
       {
         // 单键 JSON 优先；仅单键缺席才回落旧两键并异步迁移。
         var migrated = false;
-        final material = reads[29]; // 28 已被 ZPocket updateSource 占用（v1.3.0）
+        final material = reads[_keyAppLockPinMaterial];
         if (material != null && material.isNotEmpty) {
           try {
             final decoded = jsonDecode(material);
@@ -388,8 +389,12 @@ class UiPrefs extends ChangeNotifier {
           }
         }
         if (_appLockPinSalt == null || _appLockPinHash == null) {
-          final oldSalt = (reads[24] ?? '').isNotEmpty ? reads[24] : null;
-          final oldHash = (reads[25] ?? '').isNotEmpty ? reads[25] : null;
+          final oldSalt = (reads[_keyAppLockPinSalt] ?? '').isNotEmpty
+              ? reads[_keyAppLockPinSalt]
+              : null;
+          final oldHash = (reads[_keyAppLockPinHash] ?? '').isNotEmpty
+              ? reads[_keyAppLockPinHash]
+              : null;
           if (oldSalt != null && oldHash != null) {
             _appLockPinSalt = oldSalt;
             _appLockPinHash = oldHash;
@@ -407,15 +412,15 @@ class UiPrefs extends ChangeNotifier {
         }
       }
       // 更新开关缺省 true；显式 'false' 才关。
-      _updateInAppEnabled = reads[26] != 'false';
-      _updateLastCheckAt = int.tryParse(reads[27] ?? '') ?? 0;
-      final us = reads[28];
+      _updateInAppEnabled = reads[_keyUpdateInAppEnabled] != 'false';
+      _updateLastCheckAt = int.tryParse(reads[_keyUpdateLastCheckAt] ?? '') ?? 0;
+      final us = reads[_keyUpdateSource];
       _updateSource =
           (us == 'selfhost' || us == 'github') ? us! : 'auto';
-      _taskHeadsUp = reads[30] == 'true';
-      _qrPreviewMode = normalizeQrPreviewMode(reads[31]);
+      _taskHeadsUp = reads[_keyTaskHeadsUp] == 'true';
+      _qrPreviewMode = normalizeQrPreviewMode(reads[_keyQrPreviewMode]);
       try {
-        final qr = reads[14];
+        final qr = reads[_keyQuotaReminders];
         if (qr != null && qr.isNotEmpty) {
           final decoded = jsonDecode(qr);
           if (decoded is Map) {
@@ -429,9 +434,9 @@ class UiPrefs extends ChangeNotifier {
         // 损坏按空记录走（官方同款：存储禁用不阻塞提醒逻辑）。
         debugPrint('[prefs] quota-reminders decode-fail: $e');
       }
-      _askAutoResolutionEnabled = reads[15] != 'false';
+      _askAutoResolutionEnabled = reads[_keyAskAutoResolution] != 'false';
       try {
-        final cg = reads[16];
+        final cg = reads[_keyHomeCollapsedGroups];
         if (cg != null && cg.isNotEmpty) {
           final decoded = jsonDecode(cg);
           if (decoded is List) {
@@ -445,7 +450,7 @@ class UiPrefs extends ChangeNotifier {
         debugPrint('[prefs] home-collapsed decode-fail: $e');
       }
       try {
-        final po = reads[17];
+        final po = reads[_keyProjectOrders];
         if (po != null && po.isNotEmpty) {
           final decoded = jsonDecode(po);
           if (decoded is Map) {
@@ -463,7 +468,7 @@ class UiPrefs extends ChangeNotifier {
         debugPrint('[prefs] project-orders decode-fail: $e');
       }
       try {
-        final eq = reads[32];
+        final eq = reads[_keyExternalQuotas];
         if (eq != null && eq.isNotEmpty) {
           final decoded = jsonDecode(eq);
           final parsed = <String, ExternalQuotaProviderConfig>{};
@@ -507,7 +512,7 @@ class UiPrefs extends ChangeNotifier {
         debugPrint('[prefs] external-quotas decode-fail: $e');
       }
       try {
-        final uql = reads[33];
+        final uql = reads[_keyUsageQuickLayout];
         if (uql != null && uql.isNotEmpty) {
           _usageQuickLayout = UsageQuickLayoutPrefs.fromJson(jsonDecode(uql));
         }
@@ -515,7 +520,7 @@ class UiPrefs extends ChangeNotifier {
         debugPrint('[prefs] usage-quick-layout decode-fail: $e');
       }
       try {
-        final oqc = reads[34];
+        final oqc = reads[_keyOfficialQuotaCache];
         if (oqc != null && oqc.isNotEmpty) {
           final decoded = jsonDecode(oqc);
           if (decoded is List) {
@@ -531,22 +536,21 @@ class UiPrefs extends ChangeNotifier {
       } catch (e) {
         debugPrint('[prefs] official-quota-cache decode-fail: $e');
       }
-      final seenVer = reads[35]?.trim();
+      final seenVer = reads[_keyLastSeenWhatsNewVersion]?.trim();
       if (seenVer != null && seenVer.isNotEmpty) {
         _lastSeenWhatsNewVersion = seenVer;
       }
-      _notifyWelfare = reads[36] != 'false';
-      _welfareEnabled = reads[37] == 'true';
+      _notifyWelfare = reads[_keyNotifyWelfare] != 'false';
+      _welfareEnabled = reads[_keyWelfareEnabled] == 'true';
     } catch (e) {
       // 读取失败按默认值走，不阻塞启动（留痕不再静默）。
       debugPrint('[prefs] load-fail: $e');
-    }
-    loaded = true;
-    _loadedFlag = true;
-    notifyListeners();
-  } finally {
+    } finally {
+      _loadedFlag = true;
       _loadInFlight = null;
-    }}
+      notifyListeners();
+    }
+  }
 
   /// 主题档位切换（system|light|dark）。即时生效由 app 根的
   /// ListenableBuilder(uiPrefs) 驱动 MaterialApp.themeMode 重建。
@@ -769,7 +773,6 @@ class UiPrefs extends ChangeNotifier {
   /// demo 在全部环境统一「内存默认值就绪、零存储」。
   void markMemoryReady() {
     if (_loadedFlag) return;
-    loaded = true;
     _loadedFlag = true;
     notifyListeners();
   }

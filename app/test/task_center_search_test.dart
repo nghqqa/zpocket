@@ -225,7 +225,7 @@ void main() {
     }
     // 修复前：归档是菜单里唯一绕过 run()（ensureContext 归属护栏）的
     // 动作——跨工作区任务直发会把当前工作区 scope 打偏。
-    expect(app.log, ['switch:ws-b', 'archive:t2'],
+    expect(app.actionLog, ['switch:ws-b', 'archive:t2'],
         reason: '归档必须与同菜单其余动作一样先走归属护栏');
   });
 }
@@ -234,17 +234,17 @@ void main() {
 class _ArchiveOrderApp extends _SearchApp {
   _ArchiveOrderApp(super.onSearch);
 
-  final List<String> log = [];
+  final List<String> actionLog = [];
 
   @override
   Future<void> switchWorkspace(Map<String, dynamic> workspace,
       {bool keepHomePreview = false}) async {
-    log.add('switch:${workspace['workspaceIdentity']}');
+    actionLog.add('switch:${workspace['workspaceIdentity']}');
   }
 
   @override
   Future<dynamic> archiveTask(String taskId) async {
-    log.add('archive:$taskId');
+    actionLog.add('archive:$taskId');
     return <String, dynamic>{'ok': true};
   }
 }

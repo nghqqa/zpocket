@@ -984,7 +984,7 @@ class _WorkflowRunsPageState extends State<WorkflowRunsPage> {
                           context,
                           onSend: onSend,
                         );
-                        if (!mounted) return;
+                        if (!mounted || !context.mounted) return;
                         if (!ok) {
                           // 对抗审查 B-/C-M2：_sending 在飞/发送失败
                           // 此前静默丢——给出明确反馈。

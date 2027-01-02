@@ -54,6 +54,8 @@ class BatteryJournal with WidgetsBindingObserver {
   /// start 幂等门（重复调用=双定时器+双观察者+双 sink）。
   bool _started = false;
   File? _file;
+  // 由 stop() 统一 flush + close（通过局部变量摘除避免重复关闭）。
+  // ignore: close_sinks
   IOSink? _sink;
   int _writtenBytes = 0;
   bool _rotating = false;

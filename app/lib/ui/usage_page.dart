@@ -788,8 +788,8 @@ class _UsagePageState extends State<UsagePage>
       final key = admission.idempotencyKey;
       if (key == null) {
         // 被拦下：同样收起两层再提示（提示条画在本页底部，会被弹层盖住）。
-        _popRouteIfCurrent(dialogContext);
-        _popRouteIfCurrent(sheetContext);
+        if (dialogContext.mounted) _popRouteIfCurrent(dialogContext);
+        if (sheetContext.mounted) _popRouteIfCurrent(sheetContext);
         messenger.showSnackBar(
           SnackBar(
             content: Text(tr(admission.hint!)),
@@ -836,8 +836,8 @@ class _UsagePageState extends State<UsagePage>
             ? ledger.lastResolution
             : ledger.observe(fresh, resetType, DateTime.now());
       }
-      _popRouteIfCurrent(dialogContext); // 关确认框
-      _popRouteIfCurrent(sheetContext); // 关弹层
+      if (dialogContext.mounted) _popRouteIfCurrent(dialogContext); // 关确认框
+      if (sheetContext.mounted) _popRouteIfCurrent(sheetContext); // 关弹层
       if (resolution == ResetUseResolution.completed) {
         _resetLoadedAt = null; // 状态与额度都强制重拉
         messenger.showSnackBar(const SnackBar(content: Text('重置成功')));

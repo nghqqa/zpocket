@@ -56,6 +56,19 @@ class MainActivity : FlutterActivity() {
     private var sharedPayload: Map<String, Any?>? = null
     private var testChannel: MethodChannel? = null
     private var pdfBindGeneration: Long = 0L
+    // 系统分享文件拷贝移至单线程后台执行，避免慢速 ContentProvider 或大文件
+    // 在 Android UI 主线程阻塞触发 ANR。
+    private val shareIoExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val pendingLaunchCallbacks = mutableListOf<() -> Unit>()
+    private var shareExtractionInFlight = false
+    private var shareRequestSeq: Long = 0L
+
+    private data class PendingShareRequest(
+        val subject: String?,
+        val text: String?,
+        val uris: List<Uri>,
+        val intentType: String?,
+    )
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,7 +125,7 @@ class MainActivity : FlutterActivity() {
         // 配对/快捷动作被重放。setIntent + readExtras 后即清 extras。
         setIntent(intent)
         // singleTop 复用时的热更新（自动化测试反复推链接）
-        readExtras(intent)
+        val shareRequest = readExtras(intent)
         // 快捷入口热路径（开源审查、修正留存语义）：
         // Dart handler 在位并已消费时回 true 回执——只有拿到回执才清空
         // 留存值；无 handler 时 invokeMethod 不抛错（回执为 null），旧
@@ -135,35 +148,94 @@ class MainActivity : FlutterActivity() {
                 }
             })
         }
-        val share = sharedPayload
-        if (share != null && ch != null) {
-            ch.invokeMethod("sharedPayload", share, object : MethodChannel.Result {
-                override fun success(reply: Any?) {
-                    if (reply == true) sharedPayload = null
-                }
-
-                override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
-                    // 保留留存值，下次冷启动兜底
-                }
-
-                override fun notImplemented() {
-                    // 同上：保留
-                }
-            })
+        if (shareRequest != null) {
+            dispatchSharedRequestAsync(shareRequest, pushHot = true)
         }
     }
 
     private fun cleanupStaleSharedInbox() {
-        try {
-            val dir = File(cacheDir, SHARED_INBOX_DIR)
-            if (!dir.exists()) return
-            val cutoff = System.currentTimeMillis() - SHARED_STALE_MS
-            dir.listFiles()?.forEach { f ->
-                if (f.isFile && f.lastModified() < cutoff) {
-                    f.delete()
+        shareIoExecutor.execute {
+            try {
+                val dir = File(cacheDir, SHARED_INBOX_DIR)
+                if (!dir.exists()) return@execute
+                val cutoff = System.currentTimeMillis() - SHARED_STALE_MS
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.lastModified() < cutoff) {
+                        f.delete()
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun cleanupPayloadFilesAsync(payload: Map<String, Any?>?) {
+        if (payload == null) return
+        val files = payload["files"] as? List<*> ?: return
+        val paths = files.mapNotNull { (it as? Map<*, *>)?.get("path") as? String }
+            .filter { it.contains(SHARED_INBOX_DIR) }
+        if (paths.isEmpty()) return
+        shareIoExecutor.execute {
+            for (path in paths) {
+                try {
+                    File(path).delete()
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun dispatchSharedRequestAsync(req: PendingShareRequest, pushHot: Boolean) {
+        val seq = ++shareRequestSeq
+        shareExtractionInFlight = true
+        shareIoExecutor.execute {
+            val payload = copySharedPayloadInBackground(req)
+            runOnUiThread {
+                if (isDestroyed) {
+                    cleanupPayloadFilesAsync(payload)
+                    return@runOnUiThread
+                }
+                if (seq != shareRequestSeq) {
+                    // 已有更新的分享请求取代，丢弃过期拷贝产物。
+                    cleanupPayloadFilesAsync(payload)
+                    return@runOnUiThread
+                }
+                if (payload != null) {
+                    val previous = sharedPayload
+                    sharedPayload = payload
+                    if (previous != null) {
+                        cleanupPayloadFilesAsync(previous)
+                    }
+                }
+                shareExtractionInFlight = false
+                if (pendingLaunchCallbacks.isNotEmpty()) {
+                    val callbacks = pendingLaunchCallbacks.toList()
+                    pendingLaunchCallbacks.clear()
+                    for (cb in callbacks) cb()
+                }
+                val ch = testChannel
+                val ready = sharedPayload
+                if (pushHot && ready != null && ch != null) {
+                    ch.invokeMethod("sharedPayload", ready, object : MethodChannel.Result {
+                        override fun success(reply: Any?) {
+                            if (reply == true && sharedPayload === ready) {
+                                sharedPayload = null
+                            }
+                        }
+
+                        override fun error(
+                            errorCode: String,
+                            errorMessage: String?,
+                            errorDetails: Any?,
+                        ) {
+                            // 保留留存值，下次冷启动兜底
+                        }
+
+                        override fun notImplemented() {
+                            // 同上：保留
+                        }
+                    })
                 }
             }
-        } catch (_: Throwable) {}
+        }
     }
 
     private fun sanitizeSharedFileName(raw: String?): String {
@@ -203,7 +275,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun extractSharedPayload(intent: Intent): Map<String, Any?>? {
+    private fun extractPendingShareRequest(intent: Intent): PendingShareRequest? {
         val action = intent.action ?: return null
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) {
             return null
@@ -241,13 +313,31 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        val intentType = intent.type
+        // 清空分享 extras 与 action，防 Activity/引擎重建重放。
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_SUBJECT)
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        intent.clipData = null
+        intent.action = null
 
+        val hasText = !text.isNullOrBlank() || !subject.isNullOrBlank()
+        if (!hasText && uris.isEmpty()) return null
+        return PendingShareRequest(
+            subject = subject,
+            text = text,
+            uris = uris,
+            intentType = intentType,
+        )
+    }
+
+    private fun copySharedPayloadInBackground(req: PendingShareRequest): Map<String, Any?>? {
         val inboxDir = File(cacheDir, SHARED_INBOX_DIR)
         val copiedFiles = mutableListOf<Map<String, Any>>()
         var droppedCount = 0
         var oversizedCount = 0
         val stamp = System.currentTimeMillis()
-        for ((idx, uri) in uris.withIndex()) {
+        for ((idx, uri) in req.uris.withIndex()) {
             if (copiedFiles.size >= SHARED_MAX_FILES) {
                 droppedCount++
                 continue
@@ -264,7 +354,7 @@ class MainActivity : FlutterActivity() {
                 contentResolver.getType(uri)
             } catch (_: Throwable) {
                 null
-            } ?: intent.type ?: "application/octet-stream"
+            } ?: req.intentType ?: "application/octet-stream"
             val outFile = File(inboxDir, "$stamp-$idx-$safeName")
             var total = 0L
             var oversized = false
@@ -310,34 +400,24 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // 清空分享 extras 与 action，防 Activity/引擎重建重放。
-        intent.removeExtra(Intent.EXTRA_TEXT)
-        intent.removeExtra(Intent.EXTRA_SUBJECT)
-        intent.removeExtra(Intent.EXTRA_STREAM)
-        intent.clipData = null
-        intent.action = null
-
-        val hasText = !text.isNullOrBlank() || !subject.isNullOrBlank()
+        val hasText = !req.text.isNullOrBlank() || !req.subject.isNullOrBlank()
         if (!hasText && copiedFiles.isEmpty() && droppedCount == 0 && oversizedCount == 0) {
             return null
         }
         return mapOf(
-            "text" to text,
-            "subject" to subject,
+            "text" to req.text,
+            "subject" to req.subject,
             "files" to copiedFiles,
             "droppedCount" to droppedCount,
             "oversizedCount" to oversizedCount,
         )
     }
 
-    private fun readExtras(intent: Intent) {
+    private fun readExtras(intent: Intent): PendingShareRequest? {
         pairingUrl = intent.getStringExtra("pairing_url")
         pairingName = intent.getStringExtra("pairing_name")
         shortcutAction = intent.getStringExtra("shortcut_action")
-        val extractedShare = extractSharedPayload(intent)
-        if (extractedShare != null) {
-            sharedPayload = extractedShare
-        }
+        val pendingShare = extractPendingShareRequest(intent)
         // 凭据类测试缝：仅 debuggable 构建读取——MainActivity
         // 为 exported 启动入口，release 下恶意应用可借启动参数把带 Bearer 令牌
         // 的请求引向自建服务器。此处为原生侧防线，Dart 应用侧另有闸门。
@@ -357,6 +437,7 @@ class MainActivity : FlutterActivity() {
         intent.removeExtra("pairing_url")
         intent.removeExtra("pairing_name")
         intent.removeExtra("shortcut_action")
+        return pendingShare
     }
 
     // 应用锁（app-lock-1）：系统锁屏凭证验证的 onActivityResult 转发
@@ -364,6 +445,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         // 对抗审查发现：释放通道插件持有的 Activity 强引用与挂起 result
         // （进程因 FGS 常驻时静态单例的泄漏面）。
+        pendingLaunchCallbacks.clear()
+        shareIoExecutor.shutdownNow()
         AppLockPlugin.release()
         PdfRendererPlugin.closeForGeneration(pdfBindGeneration)
         super.onDestroy()
@@ -402,7 +485,10 @@ class MainActivity : FlutterActivity() {
         // PDF 产物预览通道（pdf-preview-collect-1）：系统内置 PdfRenderer 逐页渲染。
         pdfBindGeneration = PdfRendererPlugin.bind(flutterEngine, this)
         cleanupStaleSharedInbox()
-        readExtras(intent)
+        val coldShare = readExtras(intent)
+        if (coldShare != null) {
+            dispatchSharedRequestAsync(coldShare, pushHot = false)
+        }
         // companion/test 通道（名字沿用历史测试缝）：现承载
         // 生产功能——长按图标快捷入口（冷启动 getLaunchArgs + 热启动
         // shortcut 推送）与自动化配对缝。勿当测试面裁剪；app.dart 侧
@@ -465,22 +551,29 @@ class MainActivity : FlutterActivity() {
         }
         channel.setMethodCallHandler { call, result ->
             if (call.method == "getLaunchArgs") {
-                result.success(
-                    mapOf(
-                        "pairingUrl" to pairingUrl,
-                        "pairingName" to pairingName,
-                        "relayV2Origin" to relayV2Origin,
-                        "accountJwt" to accountJwt,
-                        "shortcutAction" to shortcutAction,
-                        "sharedPayload" to sharedPayload,
+                val deliver = {
+                    result.success(
+                        mapOf(
+                            "pairingUrl" to pairingUrl,
+                            "pairingName" to pairingName,
+                            "relayV2Origin" to relayV2Origin,
+                            "accountJwt" to accountJwt,
+                            "shortcutAction" to shortcutAction,
+                            "sharedPayload" to sharedPayload,
+                        )
                     )
-                )
-                pairingUrl = null
-                pairingName = null
-                relayV2Origin = null
-                accountJwt = null
-                shortcutAction = null
-                sharedPayload = null
+                    pairingUrl = null
+                    pairingName = null
+                    relayV2Origin = null
+                    accountJwt = null
+                    shortcutAction = null
+                    sharedPayload = null
+                }
+                if (shareExtractionInFlight) {
+                    pendingLaunchCallbacks.add(deliver)
+                } else {
+                    deliver()
+                }
             } else {
                 result.notImplemented()
             }

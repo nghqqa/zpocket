@@ -58,27 +58,27 @@ class WhatsNewRelease {
 
 /// 当前随包发布的版本更新说明（发下一版时替换为新版本内容与精选截图）。
 const WhatsNewRelease kCurrentWhatsNew = WhatsNewRelease(
-  version: '1.12.0',
-  headline: '系统分享接收、工作区图片直读预览、脱敏诊断日志导出',
-  // ZPocket 独立演进功能，纯文字说明，图标取弹层映射表里已有的名字。
+  version: '1.12.1',
+  headline: '稳定性加固：通知栏审批修复、系统分享后台拷贝与防回归防线',
+  // ZPocket 稳定性加固版，纯文字说明，图标取弹层映射表里已有的名字。
   highlights: [
     WhatsNewHighlight(
-      iconName: 'workflow',
-      title: '系统分享直接发给 ZPocket',
+      iconName: 'fix',
+      title: '通知栏审批快捷动作修复',
       description:
-          '在相册、浏览器或文件管理器里点击系统「分享 → ZPocket」，可将文本、链接或最多 10 个文件（单文件 ≤20MB）直接填入目标会话或新建任务，不会自动发送，锁定态下需先解锁。',
+          '修复通知栏审批条目状态判定失真导致快捷批准、拒绝与带批注回复轮询未启动的问题，现在审批通知入栏后即可即时响应。',
     ),
     WhatsNewHighlight(
-      iconName: 'vision',
-      title: '工作区图片应用内直读预览',
+      iconName: 'workflow',
+      title: '系统分享移至后台线程防卡顿',
       description:
-          '聊天路径点按、文件摘要卡与工作区文件浏览器中的 PNG/JPG/WebP/GIF/BMP 图片（≤16MB）支持按需直读并在应用内双指缩放预览，顶栏可直接保存到手机或分享；超限自动降级流式保存。',
+          '将 Android 系统分享的大文件拷贝与过期缓存清理移出 UI 主线程，避免从相册、网盘或聊天软件分享多文件时卡顿，并自动清理热启动覆盖产生的残留临时文件。',
     ),
     WhatsNewHighlight(
       iconName: 'settings',
-      title: '脱敏诊断日志一键导出',
+      title: '多页面异步安全与配置加载防错位',
       description:
-          '在「设置 → 关于」新增「导出诊断日志」，仅导出本次运行内存中的最近日志并自动剥离令牌、密钥、路径用户名、邮箱与设备 ID，零遥测、不落盘常驻，方便排障反馈。',
+          '补齐更新弹窗、文件回滚与队列编辑等 20 处跨异步上下文守卫；重构偏好存储为按键映射读取并统一诊断日志输出，显著降低长期迭代引入回归的风险。',
     ),
   ],
 );

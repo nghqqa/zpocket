@@ -14,21 +14,23 @@ analyzer:
     - build/**
     - android/**
     - ios/**
+  # 长期迭代防线：将直接导致运行时逻辑失效、异步崩溃或资源泄漏的高危规则
+  # 升级为 error（即使 CI 使用 --no-fatal-infos 也会立即阻断合入）。
+  errors:
+    unrelated_type_equality_checks: error
+    collection_methods_unrelated_type: error
+    use_build_context_synchronously: error
+    await_only_futures: error
+    control_flow_in_finally: error
+    cancel_subscriptions: error
+    close_sinks: error
+    overridden_fields: error
+    avoid_print: error
 
 linter:
-  # The lint rules applied to this project can be customized in the
-  # section below to disable rules from the `package:flutter_lints/flutter.yaml`
-  # included above or to enable additional rules. A list of all available lints
-  # and their documentation is published at https://dart.dev/lints.
-  #
-  # Instead of disabling a lint rule for the entire project in the
-  # section below, it can also be suppressed for a single line of code
-  # or a specific dart file by using the `// ignore: name_of_lint` and
-  # `// ignore_for_file: name_of_lint` syntax on the line or in the file
-  # producing the lint.
   rules:
-    # avoid_print: false  # Uncomment to disable the `avoid_print` rule
-    # prefer_single_quotes: true  # Uncomment to enable the `prefer_single_quotes` rule
+    cancel_subscriptions: true
+    close_sinks: true
 
 # Additional information about this file can be found at
 # https://dart.dev/guides/language/analysis-options

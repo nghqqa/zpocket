@@ -12,7 +12,7 @@
 
 **ZPocket** is an Android companion client for the [ZCode](https://github.com/zai-org/ZCode) desktop coding agent — review tasks, approve permissions, read sessions, and download the files your agent produces, straight to your phone.
 
-> Forked from [zcode-pocket](https://github.com/JZYLukis/zcode-pocket) (Apache-2.0) with an independent update channel and roadmap. Current release: v1.12.0 (aligned with ZCode Desktop 4.2.0; compatible with 3.18.0–4.2.3). 中文文档见 [README.md](README.md)。
+> Forked from [zcode-pocket](https://github.com/JZYLukis/zcode-pocket) (Apache-2.0) with an independent update channel and roadmap. Current release: v1.12.1 (aligned with ZCode Desktop 4.2.0; compatible with 3.18.0–4.2.3). 中文文档见 [README.md](README.md)。
 
 | Artifacts · one-tap save | Tap file paths in chat | Session menu |
 | --- | --- | --- |

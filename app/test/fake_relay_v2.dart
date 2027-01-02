@@ -87,6 +87,8 @@ class FakeRelayV2 {
   Future<FakeDeviceSide> connectDevice(String sid) async {
     final record = _devices[sid]!;
     final token = _issueToken(record.userId, 'device');
+    // 所有权移交给返回的 FakeDeviceSide（由调用方或失败路径负责关闭）。
+    // ignore: close_sinks
     final ws = await WebSocket.connect(_wsUrl(token));
     final side = FakeDeviceSide._(ws);
     side.send({
@@ -97,6 +99,7 @@ class FakeRelayV2 {
     });
     final ack = await side.waitFor('auth_ack', const Duration(seconds: 3));
     if (ack == null) {
+      await side.close();
       throw StateError('fake device 连接未获 auth_ack：frames=${side.frames}');
     }
     return side;

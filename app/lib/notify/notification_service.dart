@@ -439,7 +439,7 @@ class NotificationService {
 
   /// 审批快捷动作在栏（触发轮询启停用）。
   bool get hasActiveApprovals =>
-      _active.values.any((c) => c == NotifyChannel.approvals);
+      _active.values.any((c) => c.$2 == NotifyChannel.approvals);
 
   /// 审批快捷动作已受理——取消该会话的审批通知。
   Future<void> cancelApprovalForSession(String sessionId) async {
